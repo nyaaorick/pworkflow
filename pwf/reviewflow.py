@@ -1,0 +1,122 @@
+"""Bridge to the Spec `review` skill (plan decision D3).
+
+The skill's own script does the validating: `prepare` renders the reviewer's instructions from a request file,
+`conclude` checks a reviewer's report against that request. This module only builds the request, runs the script
+and turns its failures into `ReviewInvalid`. `spec_tree` is a checkout of Spec at one sha; `SCRIPT` lives under it.
+
+What `review.py` demands of a `development` request (its `load_request`): `ISSUE` a non-empty string, `SPEC_SHA`
+40 lowercase hex, `VERSIONS` non-empty without duplicates (each exactly repository, number >= 0, base_sha, head_sha),
+`ACCEPTANCE` non-empty. `ISSUE` is free text; for a PR that delivers several Issues it is their refs joined by ", ".
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Sequence, Union
+
+SCRIPT = "skills/review/scripts/review.py"
+TITLE_MAX = 100
+TIMEOUT = 120                      # seconds; the script only reads small files
+_VERSION_KEYS = ("repository", "number", "base_sha", "head_sha")
+
+
+class ReviewInvalid(Exception):
+    """The request, the report or the review script was refused; the message is the script's own diagnostic."""
+
+
+def issue_ref(refs: Union[str, Sequence[str]]) -> str:
+    """The ISSUE field for one Issue ("Owner/Repo#n") or several (joined by ", ")."""
+    items = [refs] if isinstance(refs, str) else list(refs)
+    if not items or not all(isinstance(r, str) and r.strip() for r in items):
+        raise ReviewInvalid("ISSUE needs at least one non-empty Issue reference")
+    return ", ".join(r.strip() for r in items)
+
+
+def build_request(issue: Union[str, Sequence[str]], spec_sha: str, acceptance: str,
+                  versions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The request file content for an independent `development` review. `versions` keep their order (dependency
+    order for a chain); only the four schema keys are copied, because the schema refuses any other."""
+    try:
+        legs = [{key: leg[key] for key in _VERSION_KEYS} for leg in versions]
+    except (KeyError, TypeError) as exc:
+        raise ReviewInvalid("each version needs " + ", ".join(_VERSION_KEYS)) from exc
+    return {"ISSUE": issue_ref(issue), "SPEC_SHA": spec_sha, "ACCEPTANCE": acceptance, "VERSIONS": legs,
+            "PROFILE": "development", "PURPOSE": "independent"}
+
+
+def _run(spec_tree: Any, *args: Any) -> str:
+    script = Path(spec_tree) / SCRIPT
+    cmd = [sys.executable or "python3", "-I", str(script)] + [str(a) for a in args]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReviewInvalid(f"cannot run {script}: {exc}") from exc
+    out = proc.stdout.decode("utf-8", "replace")
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise ReviewInvalid(err or out.strip() or f"{script.name} exited with status {proc.returncode}")
+    return out
+
+
+def prepare(spec_tree: Any, request_path: Any) -> str:
+    """The reviewer's instructions for the request file."""
+    return _run(spec_tree, "prepare", request_path)
+
+
+def conclude(spec_tree: Any, request_path: Any, report_path: Any) -> Dict[str, Any]:
+    """Validate the report against the request; the envelope is {"purpose", "profile", "report"}."""
+    out = _run(spec_tree, "conclude", request_path, report_path)
+    try:
+        value = json.loads(out)
+    except ValueError as exc:
+        raise ReviewInvalid(f"conclude printed no JSON: {out[:200]!r}") from exc
+    if not isinstance(value, dict):
+        raise ReviewInvalid(f"conclude printed no JSON object: {out[:200]!r}")
+    return value
+
+
+def markdown(spec_tree: Any, request_path: Any, report_path: Any) -> str:
+    """The validated conclusion as Markdown, for posting."""
+    return _run(spec_tree, "conclude", request_path, report_path, "--format", "markdown")
+
+
+def load_conditions(path: Any) -> List[Dict[str, str]]:
+    """Non-blocking follow-ups from the reviewer's conditions file: [] when the file is absent, otherwise a JSON
+    list of {"title", "body"} (title <= 100 characters, both non-empty, no other keys) or ReviewInvalid."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReviewInvalid(f"cannot read conditions file {path}: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ReviewInvalid(f"conditions file is not JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise ReviewInvalid("conditions file must hold a JSON list")
+    out = []
+    for i, item in enumerate(data):
+        where = f"condition {i}"
+        if not isinstance(item, dict) or set(item) != {"title", "body"}:
+            raise ReviewInvalid(f"{where}: must be an object with exactly title and body")
+        title, body = item["title"], item["body"]
+        if not isinstance(title, str) or not title.strip() or len(title) > TITLE_MAX:
+            raise ReviewInvalid(f"{where}: title must be a non-empty string of at most {TITLE_MAX} characters")
+        if not isinstance(body, str) or not body.strip():
+            raise ReviewInvalid(f"{where}: body must be a non-empty string")
+        out.append({"title": title, "body": body})
+    return out
+
+
+def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
+    """PASS, CONDITIONAL or FAIL for a validated report and the reviewer's conditions. Accepts the `conclude`
+    envelope as well as the bare report."""
+    if "acceptance" not in report and isinstance(report.get("report"), dict):
+        report = report["report"]
+    blockers = report.get("blockers")
+    if report.get("acceptance") != "met" or not isinstance(blockers, list) or blockers:
+        return "FAIL"
+    return "CONDITIONAL" if conditions else "PASS"

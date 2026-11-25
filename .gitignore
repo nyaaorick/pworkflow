@@ -1,0 +1,8 @@
+archive/
+upstream/
+work/
+run/
+.trash/
+__pycache__/
+*.pyc
+config.json

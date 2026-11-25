@@ -1,0 +1,155 @@
+# pworkflow v2 build plan
+
+Source: [design.md](design.md) (decisions of 2026-11-24). This plan turns it into code; where it changes a design
+detail the change is listed under "Implementation decisions" and design.md is updated to match.
+
+## Scope of this build
+
+- Everything phase 1 needs to run one chain unattended: `pwf run <Owner/Repo#root>`.
+- Verification: unit tests with fakes (no network, no AI), plus read-only checks against the real Gitea
+  (`pwf doctor`, `pwf status`). A live run that writes to company Gitea or spends AI sessions is **not** part of this
+  build; it starts on the user's word.
+- Not built: `pwf supervise`; several chains run as several LaunchAgents (`pwf launchd`) instead.
+
+## Implementation decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | Spec skills are read from a detached worktree of pworkflow's own Spec clone at the chosen sha (`work/spec/<sha>`); prompts name the `SKILL.md` paths. Nothing is installed into company worktrees. | The installer writes `.claude/`, `.agents/`, `.spec-skills/` into the target project, which would pollute PR diffs. Path-in-prompt works for every CLI. |
+| D2 | The loop, not the worker, pushes the branch and opens the PR. The worker commits and writes `pr.md` (first line title, rest body). | Success is judged from Git; workers need no Gitea access; push/open is idempotent on restart. |
+| D3 | The reviewer writes `report.json` (Spec four-field schema) and `conditions.json` (non-blocking follow-ups). The loop validates with Spec `review.py conclude` and opens one Issue per condition. | The development schema forbids extra fields; deterministic Issue creation with a dedupe marker cannot double-open. |
+| D4 | No stacked PRs in phase 1: a PR starts once every PR in its `after` list has merged. | Removes retarget handling (situation 45) from the pilot. |
+| D5 | Children of a chain are the root's native dependencies ("root is blocked by every child"). | One API call lists the chain; new Issues join by adding the dependency. |
+| D6 | Repair and review rounds are counted from markers per plan `attempt`. A triage is answered by the manager bumping `attempt`, removing the PR or raising attention. | Counts stay on Gitea; no local counter decides anything. |
+| D8 | A plan PR with `main_fix: true` (forward fix or revert) may merge while main is red; no `main-red` event fires while one is in flight. | Otherwise the fix for a red main could never merge, and the manager would be re-woken until its retry budget ran out. |
+| D7 | The manager's Gitea writes go through `python3 -m pwf …` subcommands (`api`, `plan-put`, `ack`, `child-new`, `child-add`, `attention`, `memory-add`, `memory-merge`, `retro-done`). | One client, CLI-independent, `plan-put` stamps the basis fingerprint. |
+
+## Gitea conventions
+
+- Marker: `<!-- pwf:KIND k=v k=v -->` on its own line in a comment (values without spaces).
+  | Kind | Where | Fields | Meaning |
+  |---|---|---|---|
+  | `plan` | root comment, followed by a ```json block | `v` | The plan; the newest wins. |
+  | `taken` | child comment | `root` | Taken over (「由 pwf 接管」). |
+  | `review` | PR comment (the conclusion is also posted on each delivered Issue) | `pr` `sha` `verdict` `attempt` | PASS, CONDITIONAL or FAIL. |
+  | `repair` | PR comment | `pr` `kind` (`review`/`ci`/`conflict`) `sha` `attempt` | A repair session started. |
+  | `refire` | PR comment | `sha` | CI re-fired once by close/reopen. |
+  | `retro` | PR comment | `pr` | Retrospective done. |
+  | `ack` | root comment | `id` | Operator comment `id` handled. |
+  | `condition` | Issue body | `pr` `n` | Opened from review condition n of PR pr. |
+  | `operator` | comment written by `pwf say` | — | User insertion. |
+- Plan JSON: `{"v":1,"parallel":3,"basis":"<fingerprint>","prs":[{"id":"P1","repo":"O/R","issues":[1124],
+  "branch":"feat/ah02-…","title":"…","after":[],"group":"","files":["src/…"],"cli":"","model":"","attempt":1,
+  "notes":"brief"}]}`.
+- Fingerprint: SHA-256 over the root's title and body and, per child, number, state, labels (minus
+  `pwf/attention`) and the hash of title and body.
+- Operator comments: comments by the configured operator login whose body starts with `/pwf`; handled once an `ack`
+  marker names them.
+
+## Layout
+
+```
+pworkflow/
+  pwf/__init__.py  __main__.py  cli.py        entry points (me)
+  pwf/model.py  markers.py                    contracts (me, first)
+  pwf/forge.py  chain.py                      Gitea client, snapshot reader (agent A)
+  pwf/state.py                                pure decision function (agent B)
+  pwf/sessions.py  work.py                    CLI sessions, Git clones/worktrees, Spec trees (agent C)
+  pwf/reviewflow.py  prompts.py               Spec review bridge, prompt texts (agent D)
+  pwf/act.py  notify.py  memory.py  ops.py  loop.py   privileged exit, notifications, memory, manager commands, tick (me)
+  skills/pwf-plan|pwf-retro|pwf-triage/SKILL.md, skills/NOTICE   placeholders (agent D)
+  tests/test_*.py                              unittest, stdlib only
+  config.example.json  README.md
+  work/  run/                                  clones/worktrees, per-chain run state (ignored)
+```
+
+## Interfaces (binding for every module)
+
+- `model.py`: `Comment`, `Issue`, `PullRequest`, `PlanPR`, `Plan` (`from_json`, `to_json`, `validate`), `Snapshot`,
+  `Session`, `LocalFacts`, `Policy`, `Action`, `ACTION_KINDS`.
+- `markers.py`: `fmt(kind, **fields) -> str`, `parse(text) -> list[(kind, dict)]`, `find(comments, kind, **match)`.
+- `forge.py`: `Forge(base_url, token, transport=None)` with `request`, `get_all` and the helpers listed in the module
+  docstring; `ForgeError`.
+- `chain.py`: `parse_ref`, `fingerprint(root, children)`, `latest_plan(comments)`, `read_snapshot(forge, root_ref,
+  operator, now) -> Snapshot`.
+- `state.py`: `decide(snap, running, local, policy) -> list[Action]` — pure, no I/O.
+- `sessions.py`: `Sessions(rundir, clis, roles, clock)` with `running`, `spawn`, `poll`, `stop`, `stop_all`,
+  `failures`, `held`; `chain_lock(rundir)`.
+- `work.py`: `Work(root, git_base_url)` with `clone`, `fetch`, `worktree`, `head`, `ahead`, `unpushed`,
+  `changed_files`, `push`, `is_ancestor`, `remove_worktree`, `spec_main`, `spec_tree`.
+- `reviewflow.py`: `build_request`, `prepare`, `conclude`, `markdown`, `verdict`, `load_conditions`; `ReviewInvalid`.
+- `prompts.py`: `implementer(ctx)`, `repair(ctx, kind, details)`, `reviewer(ctx, instructions, report_path,
+  conditions_path)`, `manager(ctx, events)`.
+
+## Decision rules (`state.decide`)
+
+Order per tick; the first matching rule per plan PR wins.
+
+1. Root closed or `pwf/go` missing → `stop_all`, nothing else.
+2. Manager events (only when no manager session runs): no plan → `start`; basis ≠ fingerprint → `issues-changed`;
+   a merged plan PR without `retro` → `retro:<id>`; an unacked operator comment → `insertion:<comment id>`; a PR over
+   its limits at its current attempt → `triage:<id>`; a worker question file → `question:<id>`; main red after our
+   merge → `main-red`. Events that already failed twice in a manager session → `attention` + `notify` instead.
+3. Without a plan, stop here. With `pwf/pause` on the root, no new sessions (merges continue).
+4. Per plan PR, in plan order:
+   - every Issue closed or `pwf/skip`, or the PR merged → done; merged PRs close their Issues once every plan PR
+     naming that Issue has merged (`close_issues`).
+   - an Issue of the PR carries `pwf/attention` → wait.
+   - a session runs for it → busy.
+   - no PR, local commits ahead → `push_open_pr`.
+   - no PR, all `after` merged, group free, predicted files disjoint from in-flight PRs, worker slots free
+     (`plan.parallel`) → `start_impl`.
+   - PR closed unmerged, or a foreign push on its branch → `handback` + `notify`.
+   - PR open, no review marker at the current attempt → `review`.
+   - latest review FAIL on the current head → `repair(review)` while FAIL count ≤ 2, else triage event.
+   - latest review FAIL on an older head → `review`.
+   - PASS/CONDITIONAL: not mergeable → `repair(conflict)`; CI failure → `repair(ci)` (each ≤ 2, else triage); CI
+     pending beyond `ci_stuck_minutes` → `refire_ci` once, then `notify`; CI success, mergeable, main green →
+     `merge`; main red → `notify` (hold).
+
+## Work breakdown
+
+| Step | Owner | Output |
+|---|---|---|
+| 1 | main session | `model.py`, `markers.py`, `config.example.json`, package skeleton, `.gitignore`, this plan |
+| 2a | agent A (Sonnet 5.5, xhigh) | `forge.py`, `chain.py`, `tests/test_forge.py`, `tests/test_chain.py` |
+| 2b | agent B (Sonnet 5.5, xhigh) | `state.py`, `tests/test_state.py` |
+| 2c | agent C (Sonnet 5.5, xhigh) | `sessions.py`, `work.py`, `tests/test_sessions.py`, `tests/test_work.py` |
+| 2d | agent D (Sonnet 5.5, xhigh) | `reviewflow.py`, `prompts.py`, skill placeholders + NOTICE, `tests/test_reviewflow.py`, `tests/test_prompts.py` |
+| 3 | main session | `act.py`, `notify.py`, `memory.py`, `ops.py`, `loop.py`, `cli.py`, `README.md`, `tests/test_loop.py` (fake forge, fake CLIs end to end) |
+| 4 | main session | full test run; single-lens review (ECC `python-reviewer`), findings verified and fixed |
+| 5 | main session | `pwf doctor` and `pwf status` read-only against real Gitea; design.md synced; report |
+
+Agents own disjoint files, write tests first (ECC `tdd-workflow`), use only the standard library and never touch Gitea
+or the network.
+
+## Done when
+
+- `python3 -m unittest discover -s tests` passes.
+- `pwf doctor` reports Gitea, token user, Spec clone, `gitea.py`, `lead_dm.py` and CLIs correctly; `pwf status` on a
+  real Issue prints a snapshot and the decided actions without writing anything.
+- The end-to-end loop test drives a fake chain from `start` to `merge` and `close_issues` with fake CLIs.
+
+## Status (2026-11-24)
+
+Built: every module above; four Sonnet 5.5 agents wrote forge/chain, state, sessions/work and reviewflow/prompts in
+parallel, the main session wrote the contracts, act/notify/memory/ops/loop/cli and the end-to-end tests.
+
+| Check | Result |
+|---|---|
+| Unit and end-to-end tests | 307 tests, `python3 -m unittest discover -s tests -t .`, pass on Python 3.15 and 3.9.6 |
+| End to end | fake Gitea + local bare remotes + fake CLIs + the real pinned Spec `review.py`: two-PR chain from `start` to the root closed; conditional pass opens one Issue per condition; shadow mode reviews once and records once; a worker exiting 0 without progress is counted and triaged |
+| Real Gitea, read-only | `pwf doctor` all ✓ (Gitea 1.27.3, token user, paths, claude and codex on PATH); `pwf status` on CalcStudio-Client #1124 reads the Issue and decides nothing (no `pwf/go`) |
+| Real CLIs | `pwf doctor --live`: claude Opus 5.5 high, claude Sonnet 5.5 high, codex gpt-6.2-sol high each ran detached through `sessions.py`, prompt on stdin, exit 0 |
+| Roles on `agy` (user 2026-11-25) | every role on `agy` `gemini-4-neon-high`, effort high; `agy -p` takes the prompt only as an argument, so its template uses the `{prompt}` token, which the session shell fills from the prompt file; `pwf doctor --live` exit 0; 309 tests pass on 3.15 and 3.9.6 |
+| Live run (user 2026-11-25) | AH chain Client #1475 out of shadow; first live merges P1 #1496 and P7 #1491 through `bot-review --merge`. P7 was refused once: the workspace `gitea.py` rejects a body whose `#n` Gitea would not link (`AI#72`, `#1462）`); `markers.gitea_refs` now spaces such references or defuses them as `＃n` in review comments and merge bodies, and a refused merge is logged in `run.log` |
+| Independent review | ECC `python-reviewer` (single lens), 16 findings; fixed 1–10, 12, 13, 16; kept 11 (duplicate Issue comment if the PR marker post fails after them), 14 (orphan window between spawn and table write), 15 (one session-failure budget per role and attempt) |
+
+Found by the real-Gitea check: Gitea ignores a `labels=` filter naming a label the repository lacks and returns every
+Issue; `search_issues` now filters client-side too (otherwise the memory step would have reopened Spec #31).
+
+Skills: `pwf-plan`, `pwf-retro` and `pwf-triage` have content (48–57 lines each), adapted from Noodle `schedule`,
+`plan`, `reflect`, `meditate`, `oops`, `debugging` and pstack `architect`, `reflect`, `correct`, `figure-it-out` and
+principles; `skills/NOTICE` keeps both MIT texts. pstack 0.15.48 has no `multi-phase-plan`, `autopilot-full` or `babysit`.
+
+Next, on the user's word: `pwf adopt` the AH chain, `pwf run --shadow`, then a live run.

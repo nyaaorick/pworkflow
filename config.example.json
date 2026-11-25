@@ -1,0 +1,34 @@
+{
+  "gitea_url": "http://localhost:13000",
+  "secrets_file": "/Users/nyaaorick/Developer/project/secrets/config.json",
+  "operator": "shijunyao",
+  "workspace": "/Users/nyaaorick/Developer/project",
+  "gitea_py": "/Users/nyaaorick/Developer/project/.claude/skills/pr-inbox/gitea.py",
+  "lead_dm": "/Users/nyaaorick/Developer/project/.claude/skills/pr-inbox/lead_dm.py",
+  "spec_repo": "Calculation-Studio/Spec",
+  "memory_repo": "Calculation-Studio/Spec",
+  "tick_seconds": 60,
+  "spec_drain_hours": 24,
+  "policy": {"max_repairs": 2, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
+  "timeouts": {"manager": 1800, "implementer": 5400, "reviewer": 2700},
+  "clis": {
+    "agy": {
+      "argv": ["agy", "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}", "-p", "{prompt}"],
+      "limit": "(?i)(quota|rate limit|resource.exhausted|spend.cap|prepaid balance|out of credits)"
+    },
+    "claude": {
+      "argv": ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}"],
+      "limit": "(?i)(usage limit|limit reached|rate limit|out of extra usage)"
+    },
+    "codex": {
+      "argv": ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
+               "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-"],
+      "limit": "(?i)(usage limit|rate limit|quota exceeded)"
+    }
+  },
+  "roles": {
+    "manager": [{"cli": "agy", "model": "gemini-4-neon-high", "effort": "high"}],
+    "implementer": [{"cli": "agy", "model": "gemini-4-neon-high", "effort": "high"}],
+    "reviewer": [{"cli": "agy", "model": "gemini-4-neon-high", "effort": "high"}]
+  }
+}
