@@ -303,6 +303,32 @@ class ChainEndToEnd(unittest.TestCase):
         self.assertEqual(d["ProgramArguments"][-2:], ["run", self.ctx.chain])
         self.assertTrue(d["Label"].startswith("com.pworkflow.calc.app."))
 
+    def test_pr_text_uses_part_of_for_multi_pr_issue_until_final_leg(self):
+        from pwf.model import Issue, Plan, PlanPR, PullRequest, Snapshot
+        p1 = PlanPR("P1", REPO, [10, 11], "feat/p1", "part one")
+        p2 = PlanPR("P2", REPO, [10], "feat/p2", "part two", after=["P1"])
+        plan = Plan(prs=[p1, p2], basis="fp")
+        root = Issue(REPO, 1, "root", "", "open", ["pwf/chain", "pwf/go"])
+        snap_before = Snapshot(root, {10: Issue(REPO, 10, "t", "", "open"), 11: Issue(REPO, 11, "t2", "", "open")},
+                               plan, {}, "fp", "success", False, OP, 1000.0)
+        d1 = self.loop.prdir("P1")
+        d1.mkdir(parents=True, exist_ok=True)
+        (d1 / "pr.md").write_text("标题一\n## 关联工单\nCloses #10\nFixes #10\n")
+        _t1, b1 = self.loop.pr_text(p1, snap_before)
+        self.assertNotIn("Closes #10", b1)
+        self.assertNotIn("Fixes #10", b1)
+        self.assertIn("Part of #10", b1)
+        self.assertIn("Closes #11", b1)
+        # Once P1 is merged, P2 is the final PR for #10 and gets Closes #10
+        merged_p1 = PullRequest(REPO, 5, "part one", "closed", True, "feat/p1", "a" * 40, "main", "b" * 40,
+                                True, "success", 1000.0, OP)
+        snap_after = Snapshot(root, snap_before.children, plan, {"P1": merged_p1}, "fp", "success", False, OP, 1001.0)
+        d2 = self.loop.prdir("P2")
+        d2.mkdir(parents=True, exist_ok=True)
+        (d2 / "pr.md").write_text("标题二\n## 关联工单\nPart of #10\n")
+        _t2, b2 = self.loop.pr_text(p2, snap_after)
+        self.assertIn("Closes #10", b2)
+
 
 if __name__ == "__main__":
     unittest.main()

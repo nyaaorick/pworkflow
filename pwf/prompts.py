@@ -47,11 +47,13 @@ def _issue_number(ref: str) -> str:
 
 def _closes(ctx: Dict[str, Any]) -> str:
     repo = str(ctx["pr"].get("repo") or "")
+    partial = {int(n) for n in ctx.get("partial_issues") or ()}
     lines = []
     for issue in ctx["issues"]:
         ref = str(issue["ref"])
         number = _issue_number(ref)
-        lines.append(f"Closes #{number}" if ref == f"{repo}#{number}" else f"Closes {ref}")
+        kw = "Part of" if int(number) in partial else "Closes"
+        lines.append(f"{kw} #{number}" if ref == f"{repo}#{number}" else f"{kw} {ref}")
     return "\n".join(lines)
 
 

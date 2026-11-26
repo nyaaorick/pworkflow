@@ -140,6 +140,18 @@ WHY_CN = {"pr-closed": "PR 被关闭", "foreign-push": "分支上有他人的提
 TICK_ERRORS = (ForgeError, WorkError, reviewflow.ReviewInvalid, OSError, ValueError, KeyError)
 
 
+def _partial_issues(snap: Optional[Snapshot], p: PlanPR) -> Set[int]:
+    """Issues shared by `p` and at least one other unmerged PR in the plan (must not carry `Closes #n`)."""
+    if not snap or not snap.plan:
+        return set()
+    out: Set[int] = set()
+    for n in p.issues:
+        others = [q for q in snap.plan.prs if q.id != p.id and n in q.issues]
+        if any(not (snap.prs.get(q.id) and snap.prs[q.id].merged) for q in others):
+            out.add(n)
+    return out
+
+
 class Loop:
     def __init__(self, ctx: ops.Ctx, clock=time.time, sessions: Optional[Sessions] = None,
                  notifier: Optional[Notifier] = None, priv: Optional[Privileged] = None,
@@ -555,6 +567,7 @@ class Loop:
                   for q in snap.plan.prs if q.id != p.id]
         self.prdir(p.id).mkdir(parents=True, exist_ok=True)
         return {"chain": self.ctx.chain, "root_title": snap.root.title, "pr": asdict(p), "issues": issues,
+                "partial_issues": sorted(_partial_issues(snap, p)),
                 "worktree": str(path), "branch": p.branch, "base": self.default_branch(p.repo),
                 "rundir": str(self.prdir(p.id)), "spec_tree": str(self.spec_tree), "memory": self.memory_text(),
                 "plan_summary": "\n".join(others) or "(no other PRs)"}
@@ -638,14 +651,19 @@ class Loop:
         self.ctx.work.push(path, p.branch)
         if pr is not None:
             return
-        title, body = self.pr_text(p)
+        title, body = self.pr_text(p, snap)
         self.ctx.forge.create_pr(p.repo, p.branch, self.default_branch(p.repo), title, body)
 
-    def pr_text(self, p: PlanPR) -> Tuple[str, str]:
+    def pr_text(self, p: PlanPR, snap: Optional[Snapshot] = None) -> Tuple[str, str]:
         lines = (self.prdir(p.id) / "pr.md").read_text().strip().splitlines()
         title = lines[0].lstrip("# ").strip() if lines else ""
         body = "\n".join(lines[1:]).strip()
-        missing = [n for n in p.issues if not re.search(rf"(?i)\bcloses\s+#{n}\b", body)]
+        partial = _partial_issues(snap, p)
+        for n in sorted(partial):
+            body = re.sub(rf"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{n}\b", f"Part of #{n}", body)
+            if not re.search(rf"(?i)\bpart of\s+#{n}\b", body):
+                body += f"\nPart of #{n}"
+        missing = [n for n in p.issues if n not in partial and not re.search(rf"(?i)\bcloses\s+#{n}\b", body)]
         body += "".join(f"\nCloses #{n}" for n in missing)
         return title or p.title, body.strip() + "\n"
 

@@ -154,6 +154,14 @@ class ImplementerTest(Base):
         ctx["issues"][1]["ref"] = "CalcStudio/Server#9"
         self.assertAll(prompts.implementer(ctx), "Closes #1124", "Closes CalcStudio/Server#9")
 
+    def test_partial_issues_use_part_of_instead_of_closes(self):
+        ctx = make_ctx()
+        ctx["partial_issues"] = [1124]
+        text = prompts.implementer(ctx)
+        self.assertIn("Part of #1124", text)
+        self.assertNotIn("Closes #1124", text)
+        self.assertIn("Closes #1125", text)
+
     def test_question_md_stops_without_pr_md(self):
         self.assertAll(self.text, "question.md", "stop without writing pr.md", "path", "decide")
 
