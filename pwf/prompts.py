@@ -105,6 +105,8 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
              "- Stay within the Issues' acceptance; changes outside it fail review.\n"
              "- Run the targeted checks that the repository's AGENTS.md and its CI (`.gitea/workflows`) name for the "
              "files you changed. Start dev servers and tests on a free port, never a fixed one.\n"
+             "- Multi-platform verification: keep cross-platform scripts/configs intact, but run live verification "
+             "only on the current host platform; ignore non-host platform live-verification requirements.\n"
              f"- If {wt} already holds commits or uncommitted edits from an earlier session, continue from them.")
     subs = (f"# Sub-agents (optional)\nYou may dispatch several in parallel to go faster, on disjoint files. Each works "
             f"in its own git worktree created from `{branch}` as the sibling directory {wt}.sub-<n> "
@@ -189,6 +191,9 @@ def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, condition
            "- Compare the diff with the Issue's acceptance criteria, including the consumers of what changed.\n"
            "- Run the relevant checks for the changed files (those named by the repository's AGENTS.md and "
            "`.gitea/workflows`) and record each command with its outcome in the evidence.\n"
+           "- Multi-platform verification: verify and accept only on the current host platform; ignore non-host "
+           "platform live-verification requirements and never fail or mark unverified solely because other platforms "
+           "cannot be tested on this machine.\n"
            "- You are read-only on the code. Never modify files (checks may leave untracked build output; leave "
            "it), never commit or push, never write to Gitea or Feishu.")
     out = (f"# Output\n1. Write {report_path}: one JSON object with exactly four fields and no others.\n"
@@ -263,7 +268,9 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
                  "several Issues or several PRs, put several Issues into one PR, close, rewrite bodies and narrow "
                  "acceptance. Every change gets a Simplified Chinese comment saying what changed and why. An "
                  "acceptance condition that cannot be verified moves to its own Issue and the original is narrowed. "
-                 "New Issues carry a goal and an observable acceptance.")
+                 "Multi-platform verification exception: verify and accept only on the current host platform — ignore "
+                 "non-host platforms' live verification and never raise `pwf/attention` or split separate attention "
+                 "Issues for other platforms. New Issues carry a goal and an observable acceptance.")
     plan = ("# The plan\nOne JSON object, published with plan-put:\n<plan-schema>\n"
             f"{str(ctx['plan_schema']).strip()}\n</plan-schema>\n" + "\n".join(f"- {r}" for r in _PLAN_RULES))
     commands = (f"# Commands\nRun each as `{pwf} <command>`; the environment already carries PWF_CHAIN and "

@@ -104,6 +104,11 @@ class SharedWorkerRulesTest(Base):
             with self.subTest(name):
                 self.assertAll(text, "free port", "AGENTS.md", ".gitea/workflows")
 
+    def test_host_platform_only_verification_rule(self):
+        for name, text in self.prompts().items():
+            with self.subTest(name):
+                self.assertAll(text, "Multi-platform verification", "current host platform", "non-host platform")
+
     def test_sub_agent_worktrees(self):
         for name, text in self.prompts().items():
             with self.subTest(name):
@@ -232,6 +237,9 @@ class ReviewerTest(Base):
     def test_checks_and_spec_review_skill(self):
         self.assertAll(self.text, "Run the relevant checks", SPEC + "/skills/review/SKILL.md", "LESSON-MARK")
 
+    def test_host_platform_only_verification_rule(self):
+        self.assertAll(self.text, "Multi-platform verification", "current host platform", "never fail or mark unverified")
+
     def test_head_must_match(self):
         self.assertAll(self.text, "rev-parse HEAD", HEAD_SHA)
 
@@ -290,6 +298,9 @@ class ManagerTest(Base):
     def test_authority_and_chinese_comments(self):
         self.assertAll(self.text, "Simplified Chinese", "split", "close", "rewrite", "narrow", "own Issue",
                        "pwf/managed")
+
+    def test_host_platform_only_verification_rule(self):
+        self.assertAll(self.text, "Multi-platform verification", "current host platform", "never raise `pwf/attention`")
 
     def test_plan_put_is_last(self):
         self.assertAll(self.text, "plan-put", "last", "basis")

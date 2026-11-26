@@ -32,7 +32,7 @@ A PR is one outcome a reviewer can verify alone: describable in one sentence wit
 
 You have full authority over `pwf/managed` Issues: split, merge, close, rewrite, narrow. Each change gets a Chinese comment saying what changed and why. New Issues (child-new) carry a goal and an observable acceptance. Keep Issue dependencies ("blocked by") in step with `after`, through api.
 
-- Acceptance nobody can verify now moves to its own Issue and the original is narrowed. If it needs credentials, an account, hardware or a person's action, give that new Issue attention and let the rest proceed.
+- Acceptance nobody can verify now moves to its own Issue and the original is narrowed. If it needs credentials, an account, hardware or a person's action, give that new Issue attention and let the rest proceed. **Exception — multi-platform verification (user 2026-11-26):** ignore non-host platforms and verify/accept only on the current host platform; never split out or raise `pwf/attention` for Windows/Linux or other non-host platform verification.
 - Decide every choice yourself; never ask the user to choose (user 2026-11-25). Path (module, library, order, split) or goal (what to build, a scope the root contradicts, which material ships): take your first, most recommended option, write on the Issue the decision, the reason and the options you did not take, and put it in `notes`. When the recommended option needs what this chain cannot do (a cross-repository contract change, a Spec tag), take the best option inside this repository. Attention is only for work no option avoids: credentials, an account, hardware or a person's action. It stalls only that Issue's PRs, so plan the rest.
 
 ## 4. Re-plan (`issues-changed`)
