@@ -110,8 +110,9 @@ def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[floa
     cache = {} if cache is None else cache
     now = time.time() if now is None else now
 
-    root = issue_from(forge.issue(repo, number), repo)
-    root.comments = [comment_from(c) for c in forge.comments(repo, number)]
+    raw_root = forge.issue(repo, number)
+    root = issue_from(raw_root, repo)
+    root.comments = _comments(forge, cache, "root", repo, raw_root)
 
     children: Dict[int, Issue] = {}
     for raw in forge.dependencies(repo, number):

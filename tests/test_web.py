@@ -38,7 +38,7 @@ class FakeForge:
             PlanPR(id="P2", repo=REPO, issues=[102], branch="feat/two", title="二", after=["P1"]),
             PlanPR(id="P3", repo=REPO, issues=[103], branch="feat/three", title="三", after=["P2"]),
             PlanPR(id="P4", repo=REPO, issues=[104], branch="feat/four", title="四", after=["P2", "P3"])])
-        self.root_labels, self.reads, self.writes = ["pwf/chain", "pwf/go"], 0, []
+        self.root_labels, self.reads, self.comment_reads, self.writes = ["pwf/chain", "pwf/go"], 0, 0, []
         self.children = [issue(101, "one", state="closed"), issue(102, "two"), issue(103, "three", ["pwf/attention"]),
                          issue(104, "four")]
         self.plan_comment = {"id": 1, "user": {"login": OP}, "body": markers.plan_comment(plan, "计划"),
@@ -51,7 +51,9 @@ class FakeForge:
     def issue(self, repo, n):
         self.reads += 1
         return issue(ROOT, "【AH】链根", self.root_labels)
-    def comments(self, repo, n): return [self.plan_comment] if n == ROOT else []
+    def comments(self, repo, n):
+        self.comment_reads += 1
+        return [self.plan_comment] if n == ROOT else []
     def dependencies(self, repo, n): return self.children
     def pr_by_branch(self, repo, base, branch): return self.prs.get(branch)
     def combined_status(self, repo, sha): return {"state": "success", "statuses": [{"updated_at": "2026-11-24T00:00:00Z"}]}
@@ -142,7 +144,7 @@ class StateTest(PanelCase):
 
     def test_gitea_part_is_cached_for_30_seconds(self):
         self.panel.state()
-        reads = self.forge.reads
+        reads, comment_reads = self.forge.reads, self.forge.comment_reads
         self.now[0] += 29
         state = self.panel.state()
         self.assertEqual(self.forge.reads, reads)
@@ -150,6 +152,7 @@ class StateTest(PanelCase):
         self.now[0] += 2
         self.panel.state()
         self.assertGreater(self.forge.reads, reads)
+        self.assertEqual(self.forge.comment_reads, comment_reads)        # preview reuses Loop.cache when unchanged
 
     def test_a_failed_read_keeps_the_stale_copy_and_says_why(self):
         self.panel.state()

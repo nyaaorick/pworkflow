@@ -240,7 +240,8 @@ class SnapshotCacheTest(unittest.TestCase):
         self.assertEqual(s2.children[2].comments[0].body, "first")
         self.assertEqual(t.count("GET", "/repos/O/R/issues/2/comments"), 1)
         self.assertEqual(t.count("GET", "/repos/O/R/issues/7/comments"), 1)
-        self.assertEqual(t.count("GET", "/repos/O/R/issues/1/comments"), 2)     # the root is always reloaded
+        self.assertEqual(t.count("GET", "/repos/O/R/issues/1/comments"), 1)
+        self.assertEqual(s1.root.comments, s2.root.comments)
         self.assertEqual(s1.prs["P1"].comments, s2.prs["P1"].comments)
 
     def test_changed_updated_at_refetches(self) -> None:
@@ -248,26 +249,35 @@ class SnapshotCacheTest(unittest.TestCase):
         add_pr(t)
         cache: dict = {}
         snap(forge, cache=cache)
+        t.on("GET", "/repos/O/R/issues/1", issue_json(1, "Root", "root body", updated="2026-11-24T11:00:00Z"))
+        page(t, "/repos/O/R/issues/1/comments", [comment_json(11, "op", markers.plan_comment(plan_of(P1), "updated"))])
         page(t, "/repos/O/R/issues/1/dependencies", [issue_json(2, updated="2026-11-24T11:00:00Z")])
         page(t, "/repos/O/R/issues/2/comments", [comment_json(21, "op", "new")])
         t.on("GET", "/repos/O/R/pulls/main/feat/p1", pr_json(ref="refs/pull/7/head", updated="2026-11-24T11:00:00Z"))
         page(t, "/repos/O/R/issues/7/comments", [comment_json(70, "op", "pr new")])
         s = snap(forge, cache=cache)
+        self.assertEqual(s.root.comments[0].id, 11)
         self.assertEqual(s.children[2].comments[0].body, "new")
         self.assertEqual(s.prs["P1"].comments[0].body, "pr new")
 
     def test_a_new_comment_count_refetches_even_if_updated_at_is_the_same(self) -> None:
         t, forge = world(children=[issue_json(2, comments=0)])
+        t.on("GET", "/repos/O/R/issues/1", issue_json(1, "Root", "root body", comments=1))
         cache: dict = {}
         snap(forge, cache=cache)
+        t.on("GET", "/repos/O/R/issues/1", issue_json(1, "Root", "root body", comments=2))
+        page(t, "/repos/O/R/issues/1/comments", [comment_json(12, "op", markers.plan_comment(plan_of(P1), "v2"))])
         page(t, "/repos/O/R/issues/1/dependencies", [issue_json(2, comments=1)])
         page(t, "/repos/O/R/issues/2/comments", [comment_json(22, "op", "late")])
-        self.assertEqual(snap(forge, cache=cache).children[2].comments[0].body, "late")
+        s = snap(forge, cache=cache)
+        self.assertEqual(s.root.comments[0].id, 12)
+        self.assertEqual(s.children[2].comments[0].body, "late")
 
     def test_without_a_cache_every_snapshot_refetches(self) -> None:
         t, forge = world()
         snap(forge)
         snap(forge)
+        self.assertEqual(t.count("GET", "/repos/O/R/issues/1/comments"), 2)
         self.assertEqual(t.count("GET", "/repos/O/R/issues/2/comments"), 2)
 
 

@@ -277,7 +277,7 @@ class Loop:
 
     def preview(self) -> Tuple[Snapshot, LocalFacts, List[Action]]:
         """Read-only: the snapshot, local facts and the actions a tick would take now."""
-        snap = chain.read_snapshot(self.ctx.forge, self.ctx.chain, self.ctx.operator, self.clock())
+        snap = self.snapshot(self.clock())
         local = self.local_facts(snap)
         return snap, local, state.decide(snap, self.sessions.running(), local, self.policy)
 
