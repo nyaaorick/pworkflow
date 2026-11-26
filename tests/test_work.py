@@ -1,14 +1,20 @@
 """Work: clones, worktrees and Spec trees against local bare "remotes" (no network)."""
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from pwf import ops
 from pwf.work import Work, WorkError
 
 REPO = "Org/Repo"
@@ -321,6 +327,209 @@ class WorkErrorTests(unittest.TestCase):
         self.assertNotIn("s3cret", err.stderr)
         self.assertIn("host:3000", str(err))
         self.assertEqual(err.returncode, 128)
+
+
+class NamespaceAndCollisionTests(GitCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.make_remote(REPO)
+
+    def test_default_namespace_is_flat_and_ops_load_sets_chain_namespace(self) -> None:
+        self.assertEqual(self.work.namespace, "")
+        self.assertEqual(self.work.worktree_path(REPO, "feat/x"),
+                         self.tmp / "pwork" / "wt" / "Repo" / "feat--x")
+
+        secrets = self.tmp / "secrets.json"
+        secrets.write_text(json.dumps({"gitea": {"token": "tok"}}))
+        cfg_path = self.tmp / "config.json"
+        cfg_path.write_text(json.dumps({"gitea_url": "http://127.0.0.1:3000", "operator": "op",
+                                        "secrets_file": str(secrets)}))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PWF_CHAIN", None)
+            ctx_plain = ops.load(str(cfg_path))
+            ctx_chain = ops.load(str(cfg_path), "Org/Repo#1475")
+        self.assertEqual(ctx_plain.work.namespace, "")
+        self.assertEqual(ctx_chain.work.namespace, "chain-1475")
+        with mock.patch.dict(os.environ, {"PWF_CHAIN": "Org/Repo#2048"}, clear=False):
+            ctx_env = ops.load(str(cfg_path))
+        self.assertEqual(ctx_env.work.namespace, "chain-2048")
+
+    def test_invalid_namespace_is_rejected(self) -> None:
+        for bad in ("..", ".", "../evil", "a/b", "a\\b", "x..y"):
+            with self.assertRaises(ValueError, msg=bad):
+                Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace=bad)
+
+    def test_namespaced_worktree_reuses_legacy_flat_and_isolates_new_branches(self) -> None:
+        # Simulate an already-running chain (#1475) whose worktree was created before namespaces existed
+        legacy_wt = self.work.worktree(REPO, "feat/legacy")
+        self.assertEqual(legacy_wt, self.tmp / "pwork" / "wt" / "Repo" / "feat--legacy")
+        sha = self.commit(legacy_wt, "legacy.txt", "keep me\n")
+
+        restarted = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-1475")
+        self.assertEqual(restarted.worktree_path(REPO, "feat/legacy"), legacy_wt)
+        self.assertEqual(restarted.worktree(REPO, "feat/legacy"), legacy_wt)
+        self.assertEqual(restarted.head(legacy_wt), sha)
+
+        # New branches on the restarted chain go under wt/<Repo>/chain-1475/<slug>
+        fresh_wt = restarted.worktree(REPO, "feat/fresh")
+        self.assertEqual(fresh_wt, self.tmp / "pwork" / "wt" / "Repo" / "chain-1475" / "feat--fresh")
+        self.assertTrue((fresh_wt / "README.md").exists())
+
+        # Peer chain (#1600) gets its own namespace directory
+        peer = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-1600")
+        peer_wt = peer.worktree(REPO, "feat/peer")
+        self.assertEqual(peer_wt, self.tmp / "pwork" / "wt" / "Repo" / "chain-1600" / "feat--peer")
+
+        # Cleaning up legacy worktree through the namespaced instance removes the legacy dir and branch
+        restarted.remove_worktree(REPO, "feat/legacy")
+        self.assertFalse(legacy_wt.exists())
+        self.assertEqual(git("branch", "--list", "feat/legacy", cwd=self.work.clone_path(REPO)), "")
+
+    def test_worktree_refuses_branch_already_checked_out_by_another_chain(self) -> None:
+        w1 = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-1")
+        w2 = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-2")
+        wt1 = w1.worktree(REPO, "feat/shared")
+        sha1 = self.commit(wt1, "c1.txt", "chain 1\n")
+
+        with self.assertRaises(WorkError) as cm:
+            w2.worktree(REPO, "feat/shared")
+        self.assertIn("feat/shared", str(cm.exception))
+        self.assertFalse(w2.worktree_path(REPO, "feat/shared").exists())
+        self.assertEqual(w1.head(wt1), sha1)
+
+    def test_remove_worktree_never_deletes_branch_checked_out_by_another_chain(self) -> None:
+        w1 = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-1")
+        w2 = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-2")
+        wt1 = w1.worktree(REPO, "feat/shared")
+        sha1 = self.commit(wt1, "c1.txt", "chain 1\n")
+
+        # Chain 2 calling remove_worktree for the same branch name must NOT delete Chain 1's worktree or branch ref
+        w2.remove_worktree(REPO, "feat/shared")
+        self.assertTrue(wt1.exists())
+        clone = w1.clone_path(REPO)
+        self.assertEqual(git("rev-parse", "refs/heads/feat/shared", cwd=clone), sha1)
+
+        # Chain 1 removing its own worktree removes both directory and branch
+        w1.remove_worktree(REPO, "feat/shared")
+        self.assertFalse(wt1.exists())
+        self.assertEqual(git("branch", "--list", "feat/shared", cwd=clone), "")
+
+
+class RepoLockAndConcurrencyTests(GitCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.make_remote(REPO)
+        self.make_remote(SPEC, {"skills/review/SKILL.md": "spec v1\n"})
+
+    def test_reentrant_operations_and_lock_files(self) -> None:
+        w = Work(self.tmp / "pwork", f"file://{self.remotes}/", namespace="chain-1")
+        wt = w.worktree(REPO, "feat/p1")
+        self.commit(wt, "p1.txt", "hello\n")
+        w.push(wt, "feat/p1")                           # infers repo lock from path under wt/Repo/...
+        self.commit(wt, "p1.txt", "hello 2\n")
+        w.push(wt, "feat/p1", repo=REPO)                # explicit repo parameter also works
+        w.remove_worktree(REPO, "feat/p1")
+
+        spec_sha = w.spec_main(SPEC)
+        tree = w.spec_tree(SPEC, spec_sha)
+        self.assertTrue((tree / "skills" / "review" / "SKILL.md").exists())
+        self.assertTrue((self.tmp / "pwork" / "clones" / ".Repo.lock").exists())
+        self.assertTrue((self.tmp / "pwork" / "clones" / ".Spec.lock").exists())
+
+    def test_cross_process_flock_serializes_access(self) -> None:
+        self.work.clone(REPO)
+        lock_file = self.tmp / "pwork" / "clones" / ".Repo.lock"
+        code = (
+            "import fcntl, os, sys\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "print('locked', flush=True)\n"
+            "sys.stdin.read()\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-c", code, str(lock_file)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.stdin.close)
+        self.assertEqual(holder.stdout.readline().strip(), "locked")
+
+        finished = threading.Event()
+        errors: list = []
+
+        def run_fetch() -> None:
+            try:
+                self.work.fetch(REPO)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        t = threading.Thread(target=run_fetch)
+        t.start()
+        self.assertFalse(finished.wait(0.15), "fetch did not wait for cross-process repo lock")
+        holder.stdin.close()
+        holder.wait(timeout=5)
+        self.assertTrue(finished.wait(5.0), "fetch did not finish after lock release")
+        t.join(timeout=2)
+        self.assertEqual(errors, [])
+
+    def test_multiprocess_concurrent_repo_and_spec_operations(self) -> None:
+        spec_sha1 = self.remote_ref(SPEC, "main")
+        other_spec = self.other_clone(SPEC)
+        spec_sha2 = self.commit(other_spec, "skills/review/SKILL.md", "spec v2\n")
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other_spec)
+
+        worker_code = r"""
+import json, subprocess, sys
+from pathlib import Path
+from pwf.work import Work
+
+cfg = json.loads(sys.argv[1])
+wid = cfg["wid"]
+w = Work(cfg["root"], cfg["base_url"], namespace=f"chain-{wid}")
+for r in range(3):
+    branch = f"feat/w{wid}-r{r}"
+    w.fetch(cfg["repo"])
+    wt = w.worktree(cfg["repo"], branch)
+    (Path(wt) / f"f-{wid}-{r}.txt").write_text(f"{wid}:{r}\n")
+    subprocess.run(["git", "add", "--", f"f-{wid}-{r}.txt"], cwd=wt, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-qm", f"c {wid} {r}"], cwd=wt, check=True)
+    w.push(wt, branch)
+    sha = w.spec_main(cfg["spec"])
+    assert sha == cfg["spec_sha2"]
+    for s in (cfg["spec_sha1"], cfg["spec_sha2"]):
+        st = w.spec_tree(cfg["spec"], s)
+        assert (Path(st) / "skills" / "review" / "SKILL.md").exists()
+    w.remove_worktree(cfg["repo"], branch)
+"""
+        repo_root = Path(__file__).resolve().parent.parent
+        procs = []
+        for wid in range(6):
+            payload = json.dumps({
+                "wid": wid,
+                "root": str(self.tmp / "pwork"),
+                "base_url": f"file://{self.remotes}/",
+                "repo": REPO,
+                "spec": SPEC,
+                "spec_sha1": spec_sha1,
+                "spec_sha2": spec_sha2,
+            })
+            procs.append(subprocess.Popen(
+                [sys.executable, "-c", worker_code, payload],
+                cwd=str(repo_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={**os.environ, "PYTHONPATH": str(repo_root)},
+            ))
+        failures = []
+        for wid, proc in enumerate(procs):
+            out, err = proc.communicate(timeout=60)
+            if proc.returncode != 0:
+                failures.append(f"worker {wid} exited {proc.returncode}:\n{out}\n{err}")
+        self.assertEqual(failures, [], "\n".join(failures))
+        # Shared clones must remain healthy with zero leftover PR branches
+        for repo in (REPO, SPEC):
+            git("fsck", "--no-dangling", cwd=self.work.clone_path(repo))
+        self.assertEqual(git("branch", "--list", "feat/*", cwd=self.work.clone_path(REPO)), "")
 
 
 if __name__ == "__main__":

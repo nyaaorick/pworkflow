@@ -243,6 +243,8 @@ class LocalFacts:
     manager_failures: Dict[str, int] = field(default_factory=dict)   # event key -> failed manager sessions
     questions: Dict[str, str] = field(default_factory=dict)      # PR id -> worker question awaiting the manager
     merge_held: Set[str] = field(default_factory=set)            # PR ids currently in merge_backoff for their head
+    peer_files: List[str] = field(default_factory=list)          # files touched by live sibling chains on the repo
+    peer_branches: Set[str] = field(default_factory=set)         # branches claimed by live sibling chains on the repo
 
 
 @dataclass

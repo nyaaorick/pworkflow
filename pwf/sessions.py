@@ -91,6 +91,33 @@ def chain_lock(rundir) -> Iterator[None]:
         os.close(fd)                         # closing the descriptor drops the flock
 
 
+def is_chain_locked(rundir) -> bool:
+    """Whether a live process holds `chain_lock(rundir)` (`rundir/lock`). Read-only when unlocked or absent."""
+    lock_path = Path(rundir) / "lock"
+    try:
+        fd = os.open(str(lock_path), os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        try:
+            fd = os.open(str(lock_path), os.O_RDONLY)
+        except OSError:
+            return False
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                return True
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def _empty_state() -> Dict[str, Any]:
     return {"running": {}, "history": [], "held": {}}
 

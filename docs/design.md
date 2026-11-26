@@ -91,10 +91,31 @@ one function. A shadow-mode switch turns that function into "record, do not send
 ### Instances
 
 One chain = one independent instance (`pwf run <root>`): its own manager, workers, worktrees and Spec snapshot. A crash
-affects one chain only; on restart an instance rebuilds from Gitea. The test phase runs one chain. Each instance is its
-own LaunchAgent (`pwf launchd <root> --write`), restarted after a crash or reboot and not after a clean exit (root
-closed); several chains are several LaunchAgents, so no supervisor is needed. Instances never coordinate: another
-chain's PRs and commits are treated like anyone else's.
+affects one chain only; on restart an instance rebuilds from Gitea. Each instance is its own LaunchAgent
+(`pwf launchd <root> --write`), restarted after a crash or reboot and not after a clean exit (root closed); several
+chains are several LaunchAgents, and each chain can serve its own status panel on a distinct loopback port
+(`pwf web <root> --port <port>`, strictly read-only on `run/` and Git).
+
+Two multi-chain parallel modes are supported (while single-chain cross-repository orchestration stays out of phase 1,
+§3):
+
+1. **Mode ① — Cross-repo multi-chain parallel.** Multiple `pwf run` instances run chains on different repositories at
+   the same time, safely sharing `work/clones/Spec` and `work/spec/<sha>` through a per-repository cross-process
+   exclusive `fcntl.flock` (`work/clones/.<Repo>.lock`, re-entrant and thread-safe within a process).
+2. **Mode ② — Same-repo multi-chain parallel.** Multiple `pwf run` instances run independent chains on the same
+   repository at the same time:
+   - Shared `.git` mutations (`clone`, `fetch`, `worktree`, `remove_worktree`, `spec_main`, `spec_tree`, `push`)
+     serialize under `work/clones/.<Repo>.lock`.
+   - New PR worktrees are isolated per chain under `work/wt/<Repo>/chain-<root>/<branch>` while reusing any legacy flat
+     `work/wt/<Repo>/<branch>` directory already on disk so hot-restarting a live chain never orphans running workers.
+     `worktree` refuses a branch already checked out in another worktree, and `remove_worktree` never deletes a local
+     branch still checked out elsewhere.
+   - Live sibling instances on the same repository avoid blind collisions locally without extra Gitea API calls or
+     stale locks: each active loop atomically writes `run/<chain>/inflight.json` (in-flight `branches` and real or
+     predicted `files`), and peers include a sibling's `inflight.json` only while its kernel-managed `run/<chain>/lock`
+     is actively held (`is_chain_locked`). `state.decide` defers `start_impl` when a candidate's branch or files overlap
+     live peers (`LocalFacts.peer_branches` / `peer_files`), and `snapshot.json` / `pwf snapshot` carry `peer_chains`
+     so the manager can plan around active sibling chains.
 
 ## 7. The manager
 
@@ -338,7 +359,7 @@ Feishu DM to the user (`lead_dm.py --to me`), once per situation.
 |---|---|---|---|
 | 49 | Main moved and a PR conflicts | Repair (§9) | ✓ |
 | 50 | Two repairs fail, or another change invalidates the approach | Manager (§9) | ✓ |
-| 51 | Another chain or a teammate touches the same files | Same as any outside change (§6, §9) | ✓ |
+| 51 | Another chain or a teammate touches the same files | Live sibling `pwf run` chains on the same repo defer overlapping `start_impl` via `inflight.json`; teammate PRs and post-merge conflicts follow §6, §9 | ✓ |
 
 ### Memory
 

@@ -366,6 +366,42 @@ class ConflictGroupsAndFiles(unittest.TestCase):
         self.assertEqual(self.two(dict(files=["src"]), dict(files=["src/x"])), ["A"])
 
 
+class PeerChainAvoidance(unittest.TestCase):
+    def test_peer_files_overlap_defers_start_impl_and_starts_disjoint_pr(self):
+        plan = [
+            plan_pr("P1", [1], branch="feat/p1", files=["src/hub/api.ts"]),
+            plan_pr("P2", [2], branch="feat/p2", files=["src/billing/invoice.ts"]),
+            plan_pr("P3", [3], branch="feat/p3", files=["src/hu"]),
+        ]
+        acts = go(snap(plan), peer_files=["src/hub/"])
+        self.assertEqual([a.pr for a in only(acts, "start_impl")], ["P2", "P3"])
+
+        acts2 = go(snap([plan_pr("P1", [1], files=["src/hub/"])]), peer_files=["src/hub/deep/file.ts"])
+        self.assertEqual(only(acts2, "start_impl"), [])
+
+    def test_real_files_override_prediction_against_peer_files(self):
+        p = plan_pr("P1", [1], files=["src/hub/api.ts"])
+        # Resuming local commits whose real diff moved away from peer_files
+        acts = go(snap([p]), ahead={"P1": 1}, files={"P1": ["docs/readme.md"]}, peer_files=["src/hub/"])
+        self.assertEqual([a.pr for a in only(acts, "start_impl")], ["P1"])
+
+    def test_peer_branches_defers_start_impl_even_without_file_overlap(self):
+        plan = [
+            plan_pr("P1", [1], branch="feat/shared", files=[]),
+            plan_pr("P2", [2], branch="feat/unique", files=["src/other.ts"]),
+        ]
+        acts = go(snap(plan), peer_branches={"feat/shared"})
+        self.assertEqual([a.pr for a in only(acts, "start_impl")], ["P2"])
+
+    def test_peer_files_and_branches_never_block_open_pr_progress(self):
+        p = plan_pr("P1", [1], branch="feat/shared", files=["src/hub/api.ts"])
+        peer = dict(peer_files=["src/hub/"], peer_branches={"feat/shared"})
+        self.assertEqual(kinds(go(snap([p], {"P1": pull()}), **peer)), ["review"])
+        self.assertEqual(kinds(go(snap([p], {"P1": pull(comments=[rev(1, "FAIL")])}), **peer)), ["repair"])
+        self.assertEqual(kinds(go(snap([p], {"P1": passed()}), **peer)), ["merge"])
+        self.assertEqual(kinds(go(snap([p]), delivered={"P1": True}, ahead={"P1": 1}, **peer)), ["push_open_pr"])
+
+
 class OpenPr(unittest.TestCase):
     def run_pr(self, plan_kw=None, **pull_kw):
         plan = [plan_pr(**(plan_kw or {}))]

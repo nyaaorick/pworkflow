@@ -1,31 +1,85 @@
 """Git clones, PR worktrees and Spec trees owned by pworkflow, all under one `root`.
 
-    root/clones/<Repo>                    partial clone (blobs on demand) of Owner/Repo
-    root/wt/<Repo>/<branch, "/" -> "--">  one worktree per PR branch
-    root/spec/<sha>                       detached worktree of the Spec clone at a pinned commit
+    root/clones/<Repo>                                partial clone (blobs on demand) of Owner/Repo
+    root/clones/.<Repo>.lock                          cross-process flock serializing shared .git mutations
+    root/wt/<Repo>/[<namespace>/]<branch, "/" -> "--"> one worktree per PR branch (reusing legacy flat paths)
+    root/spec/<sha>                                   detached worktree of the Spec clone at a pinned commit
 
 Every Git call goes through one helper; a failure raises `WorkError` with the command and Git's stderr. Pushes never
 force. Nothing here touches a clone the user works in.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import shlex
 import subprocess
+import threading
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 GIT_TIMEOUT = 900            # seconds; a hung fetch must not block the loop forever
 
 _REPO = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
 _SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _URL_AUTH = re.compile(r"(?<=://)[^/@\s]+@")
+_LOCKS_GUARD = threading.Lock()
+_REPO_LOCKS: Dict[str, "_RepoLock"] = {}
 
 
 def _scrub(text: str) -> str:
     """Hide `user:token@` in URLs so a token never reaches a log through an error message."""
     return _URL_AUTH.sub("***@", text)
+
+
+class _RepoLock:
+    """Thread-safe, re-entrant cross-process exclusive `flock` on one repository lock file."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._rlock = threading.RLock()
+        self._depth = 0
+        self._fd: Optional[int] = None
+
+    def __enter__(self) -> "_RepoLock":
+        self._rlock.acquire()
+        try:
+            if self._depth == 0:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self._fd = fd
+            self._depth += 1
+            return self
+        except BaseException:
+            self._rlock.release()
+            raise
+
+    def __exit__(self, *exc_info) -> None:
+        try:
+            self._depth -= 1
+            if self._depth == 0 and self._fd is not None:
+                fd, self._fd = self._fd, None
+                os.close(fd)
+        finally:
+            self._rlock.release()
+
+
+def _get_repo_lock(lock_file: Path) -> _RepoLock:
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    key = os.path.realpath(lock_file)
+    with _LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(key)
+        if lock is None:
+            lock = _RepoLock(Path(key))
+            _REPO_LOCKS[key] = lock
+        return lock
 
 
 class WorkError(RuntimeError):
@@ -39,9 +93,12 @@ class WorkError(RuntimeError):
 
 
 class Work:
-    def __init__(self, root, git_base_url: str):
+    def __init__(self, root, git_base_url: str, namespace: str = ""):
+        if namespace and (namespace in (".", "..") or "/" in namespace or "\\" in namespace or ".." in namespace):
+            raise ValueError(f"unusable worktree namespace {namespace!r}")
         self.root = Path(root)
         self.base_url = git_base_url.rstrip("/")
+        self.namespace = namespace
 
     # -- paths -----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -63,9 +120,38 @@ class Work:
     def clone_path(self, repo: str) -> Path:
         return self.root / "clones" / self._split(repo)[1]
 
+    def lock_path(self, repo: str) -> Path:
+        return self.root / "clones" / f".{self._split(repo)[1]}.lock"
+
+    def _repo_lock(self, repo_name: str) -> _RepoLock:
+        return _get_repo_lock(self.root / "clones" / f".{repo_name}.lock")
+
+    def _repo_lock_for(self, repo: str) -> _RepoLock:
+        return self._repo_lock(self._split(repo)[1])
+
+    def _infer_repo_name(self, path) -> Optional[str]:
+        real = Path(os.path.realpath(path))
+        for sub in ("wt", "clones"):
+            base = Path(os.path.realpath(self.root / sub))
+            try:
+                rel = real.relative_to(base)
+            except ValueError:
+                continue
+            if rel.parts and not rel.parts[0].startswith("."):
+                return rel.parts[0]
+        return None
+
     def worktree_path(self, repo: str, branch: str) -> Path:
         self._check_branch(branch)
-        return self.root / "wt" / self._split(repo)[1] / branch.replace("/", "--")
+        slug = branch.replace("/", "--")
+        repo_wt = self.root / "wt" / self._split(repo)[1]
+        legacy = repo_wt / slug
+        if not self.namespace:
+            return legacy
+        namespaced = repo_wt / self.namespace / slug
+        if not namespaced.exists() and legacy.exists():
+            return legacy
+        return namespaced
 
     # -- git -------------------------------------------------------------------------------------------------------
     @staticmethod
@@ -88,51 +174,84 @@ class Work:
     def _ref_exists(self, cwd, ref: str) -> bool:
         return self._run(["show-ref", "--verify", "--quiet", ref], cwd).returncode == 0
 
+    def _worktrees(self, clone: Path) -> List[Tuple[str, Optional[str]]]:
+        entries: List[Tuple[str, Optional[str]]] = []
+        wt_path: Optional[str] = None
+        wt_branch: Optional[str] = None
+        for line in self._git(["worktree", "list", "--porcelain"], clone).splitlines() + [""]:
+            if not line:
+                if wt_path is not None:
+                    entries.append((wt_path, wt_branch))
+                wt_path, wt_branch = None, None
+            elif line.startswith("worktree "):
+                wt_path = os.path.realpath(line[len("worktree "):])
+            elif line.startswith("branch "):
+                wt_branch = line[len("branch "):]
+        return entries
+
     def _registered(self, clone: Path, path: Path) -> bool:
-        listing = self._git(["worktree", "list", "--porcelain"], clone)
         want = os.path.realpath(path)
-        return any(line.startswith("worktree ") and os.path.realpath(line[len("worktree "):]) == want
-                   for line in listing.splitlines())
+        return any(wt == want for wt, _ in self._worktrees(clone))
+
+    def _branch_holder(self, clone: Path, branch: str, exclude: Optional[Path] = None) -> Optional[str]:
+        ref = f"refs/heads/{branch}"
+        skip = os.path.realpath(exclude) if exclude is not None else None
+        for wt, br in self._worktrees(clone):
+            if br == ref and wt != skip:
+                return wt
+        return None
 
     # -- clones ----------------------------------------------------------------------------------------------------
     def clone(self, repo: str) -> Path:
-        path = self.clone_path(repo)
-        if not (path / ".git").exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self._git(["clone", "--filter=blob:none", self.remote_url(repo), str(path)])
-        return path
+        with self._repo_lock_for(repo):
+            path = self.clone_path(repo)
+            if not (path / ".git").exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self._git(["clone", "--filter=blob:none", self.remote_url(repo), str(path)])
+            return path
 
     def fetch(self, repo: str) -> None:
-        self._git(["fetch", "--prune", "origin"], self.clone(repo))
+        with self._repo_lock_for(repo):
+            self._git(["fetch", "--prune", "origin"], self.clone(repo))
 
     # -- PR worktrees ----------------------------------------------------------------------------------------------
     def worktree(self, repo: str, branch: str, base: str = "main") -> Path:
         """The worktree of `branch`: reused, or added from the local branch, `origin/<branch>` or `origin/<base>`."""
-        path = self.worktree_path(repo, branch)
-        clone = self.clone(repo)
-        if path.is_dir() and self._registered(clone, path):
+        self._check_branch(branch)
+        with self._repo_lock_for(repo):
+            path = self.worktree_path(repo, branch)
+            clone = self.clone(repo)
+            if path.is_dir() and self._registered(clone, path):
+                return path
+            self._git(["worktree", "prune"], clone)
+            holder = self._branch_holder(clone, branch, exclude=path)
+            if holder is not None:
+                raise WorkError(["git", "-C", str(clone), "worktree", "add", str(path), branch],
+                                f"branch {branch!r} is already checked out in worktree {holder}", 128)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if self._ref_exists(clone, f"refs/heads/{branch}"):
+                args = ["worktree", "add", str(path), branch]
+            elif self._ref_exists(clone, f"refs/remotes/origin/{branch}"):
+                args = ["worktree", "add", "-b", branch, str(path), f"origin/{branch}"]
+            else:
+                args = ["worktree", "add", "--no-track", "-b", branch, str(path), f"origin/{base}"]
+            self._git(args, clone)
             return path
-        self._git(["worktree", "prune"], clone)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if self._ref_exists(clone, f"refs/heads/{branch}"):
-            args = ["worktree", "add", str(path), branch]
-        elif self._ref_exists(clone, f"refs/remotes/origin/{branch}"):
-            args = ["worktree", "add", "-b", branch, str(path), f"origin/{branch}"]
-        else:
-            args = ["worktree", "add", "--no-track", "-b", branch, str(path), f"origin/{base}"]
-        self._git(args, clone)
-        return path
 
     def remove_worktree(self, repo: str, branch: str) -> None:
-        clone = self.clone_path(repo)
-        if not (clone / ".git").exists():
+        self._check_branch(branch)
+        if not (self.clone_path(repo) / ".git").exists() and not self.lock_path(repo).exists():
             return
-        path = self.worktree_path(repo, branch)
-        if path.exists() and self._registered(clone, path):
-            self._git(["worktree", "remove", "--force", str(path)], clone)
-        self._git(["worktree", "prune"], clone)
-        if self._ref_exists(clone, f"refs/heads/{branch}"):
-            self._git(["branch", "-D", branch], clone)
+        with self._repo_lock_for(repo):
+            clone = self.clone_path(repo)
+            if not (clone / ".git").exists():
+                return
+            path = self.worktree_path(repo, branch)
+            if path.exists() and self._registered(clone, path):
+                self._git(["worktree", "remove", "--force", str(path)], clone)
+            self._git(["worktree", "prune"], clone)
+            if self._ref_exists(clone, f"refs/heads/{branch}") and self._branch_holder(clone, branch) is None:
+                self._git(["branch", "-D", branch], clone)
 
     def head(self, path) -> str:
         return self._git(["rev-parse", "HEAD"], path)
@@ -168,28 +287,33 @@ class Work:
         names = self._git(["diff", "--name-only", "-z", mine, "HEAD"], path)
         return [name for name in names.split("\0") if name]
 
-    def push(self, path, branch: str) -> None:
+    def push(self, path, branch: str, repo: Optional[str] = None) -> None:
         """Push HEAD to `branch` without forcing (a rejection raises), then refresh `origin/<branch>`."""
         self._check_branch(branch)
-        self._git(["push", "origin", f"HEAD:refs/heads/{branch}"], path)
-        self._git(["fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], path)
+        repo_name = self._split(repo)[1] if repo else self._infer_repo_name(path)
+        cm = self._repo_lock(repo_name) if repo_name else contextlib.nullcontext()
+        with cm:
+            self._git(["push", "origin", f"HEAD:refs/heads/{branch}"], path)
+            self._git(["fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], path)
 
     # -- Spec ------------------------------------------------------------------------------------------------------
     def spec_main(self, spec_repo: str) -> str:
-        self.fetch(spec_repo)
-        return self._git(["rev-parse", "refs/remotes/origin/main"], self.clone_path(spec_repo))
+        with self._repo_lock_for(spec_repo):
+            self.fetch(spec_repo)
+            return self._git(["rev-parse", "refs/remotes/origin/main"], self.clone_path(spec_repo))
 
     def spec_tree(self, spec_repo: str, sha: str) -> Path:
         """A detached worktree of the Spec clone at `sha`, kept for as long as a run needs those skills."""
         if not _SHA.match(sha):
             raise ValueError(f"not a commit sha: {sha!r}")
-        clone = self.clone(spec_repo)
-        path = self.root / "spec" / sha
-        if path.is_dir() and self._registered(clone, path):
+        with self._repo_lock_for(spec_repo):
+            clone = self.clone(spec_repo)
+            path = self.root / "spec" / sha
+            if path.is_dir() and self._registered(clone, path):
+                return path
+            if self._run(["cat-file", "-e", f"{sha}^{{commit}}"], clone).returncode != 0:
+                self.fetch(spec_repo)
+            self._git(["worktree", "prune"], clone)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._git(["worktree", "add", "--detach", str(path), sha], clone)
             return path
-        if self._run(["cat-file", "-e", f"{sha}^{{commit}}"], clone).returncode != 0:
-            self.fetch(spec_repo)
-        self._git(["worktree", "prune"], clone)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._git(["worktree", "add", "--detach", str(path), sha], clone)
-        return path

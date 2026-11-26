@@ -242,6 +242,8 @@ _PLAN_RULES = (
     "One PR may deliver several Issues; one Issue may span several PRs. `branch` is unique and named after the "
     "diff (`feat/…`, `fix/…`, `docs/…`, `chore/…`); `title` and `notes` are Simplified Chinese; `attempt` starts "
     "at 1; leave `basis` empty (plan-put stamps it).",
+    "If `peer_chains` in the snapshot is non-empty, live sibling chains share this repository: never reuse their "
+    "`branches`, and schedule non-overlapping `files` first.",
 )
 
 

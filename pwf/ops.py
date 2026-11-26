@@ -15,6 +15,7 @@ from . import chain, markers, memory
 from .forge import Forge, ForgeError
 from .model import LABELS, Plan
 from .notify import Notifier
+from .sessions import is_chain_locked
 from .work import Work
 
 HOME = Path(__file__).resolve().parent.parent
@@ -61,14 +62,18 @@ class Ctx:
         return path
 
 
+def chain_namespace(chain_ref: str) -> str:
+    return f"chain-{chain.parse_ref(chain_ref)[1]}" if chain_ref else ""
+
+
 def load(config: Optional[str] = None, chain_ref: Optional[str] = None, shadow: bool = False) -> Ctx:
     path = Path(config or os.environ.get("PWF_CONFIG") or HOME / "config.json").resolve()
     cfg = json.loads(path.read_text())
     token = json.loads(Path(cfg["secrets_file"]).read_text())["gitea"]["token"]
     ref = chain_ref or os.environ.get("PWF_CHAIN", "")
-    if ref:
-        chain.parse_ref(ref)
-    return Ctx(cfg, path, Forge(cfg["gitea_url"], token), Work(HOME / "work", cfg["gitea_url"]), ref, shadow)
+    ns = chain_namespace(ref)
+    return Ctx(cfg, path, Forge(cfg["gitea_url"], token), Work(HOME / "work", cfg["gitea_url"], namespace=ns),
+               ref, shadow)
 
 
 def need_chain(ctx: Ctx) -> None:
@@ -181,8 +186,51 @@ def launchd_plist(ctx: Ctx) -> bytes:
     })
 
 
+def peer_chains(ctx: Ctx, exclude: Optional[Path] = None) -> List[dict]:
+    """In-flight summaries of live sibling chains running on the same repository (read-only)."""
+    if not ctx.chain:
+        return []
+    run_root = ctx.home / "run"
+    try:
+        if not run_root.is_dir():
+            return []
+        entries = sorted(run_root.iterdir())
+    except OSError:
+        return []
+    own = exclude if exclude is not None else (run_root / ctx.chain.replace("/", "__").replace("#", "__"))
+    our_real = os.path.realpath(own)
+    repo = ctx.repo
+    peers: List[dict] = []
+    for entry in entries:
+        try:
+            if not entry.is_dir() or os.path.realpath(entry) == our_real:
+                continue
+            if not is_chain_locked(entry):
+                continue
+            raw = json.loads((entry / "inflight.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(raw, dict) or raw.get("repo") != repo:
+            continue
+        raw_branches = raw.get("branches")
+        raw_files = raw.get("files")
+        branches = [b for b in raw_branches if isinstance(b, str) and b] if isinstance(raw_branches, list) else []
+        files = [f for f in raw_files if isinstance(f, str) and f] if isinstance(raw_files, list) else []
+        peers.append({
+            "chain": str(raw.get("chain") or entry.name),
+            "repo": repo,
+            "pid": raw.get("pid"),
+            "updated": raw.get("updated"),
+            "branches": branches,
+            "files": files,
+        })
+    return peers
+
+
 def snapshot_json(ctx: Ctx) -> str:
-    return json.dumps(asdict(chain.read_snapshot(ctx.forge, ctx.chain, ctx.operator)), ensure_ascii=False, indent=1)
+    dump = asdict(chain.read_snapshot(ctx.forge, ctx.chain, ctx.operator))
+    dump["peer_chains"] = peer_chains(ctx)
+    return json.dumps(dump, ensure_ascii=False, indent=1)
 
 
 def live_cli_checks(ctx: Ctx, timeout: float = 300) -> List[tuple]:

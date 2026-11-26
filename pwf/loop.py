@@ -12,7 +12,7 @@ import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import chain, markers, memory, ops, prompts, reviewflow, state
 from .act import Privileged
@@ -162,11 +162,17 @@ class Loop:
         self.main_rerun_backoff: Dict[str, float] = {}
         self.low_disk_since = 0.0
         self.default_branches: Dict[str, str] = {}
+        self._tick_local: Optional[LocalFacts] = None
+        self._started_this_tick: Set[str] = set()
+        self._ended_this_tick: Set[str] = set()
         self.done = False
 
     # ---- tick -------------------------------------------------------------------------------------------------
     def tick(self) -> List[Action]:
         now = self.clock()
+        self._tick_local = None
+        self._started_this_tick = set()
+        self._ended_this_tick = set()
         try:
             self.ctx.forge.version()
         except ForgeError as exc:
@@ -204,6 +210,11 @@ class Loop:
                 except TICK_ERRORS as exc:
                     self.log(f"main infra rerun failed: {exc}")
         local = self.local_facts(snap)
+        self._tick_local = local
+        if active:
+            self._write_inflight(snap, local)
+        else:
+            self._clear_inflight()
         actions = state.decide(snap, self.sessions.running(), local, self.policy)
         self.prune_manager_runs(snap, actions)
         low_disk = False
@@ -258,6 +269,11 @@ class Loop:
                 and all(i.state == "closed" for i in snap.children.values()):
             self.priv.close_issue(self.ctx.repo, self.ctx.root, "链上所有工单均已关闭, pworkflow 收尾。\n")
             self.done = True
+        if self.done or not active:
+            self._clear_inflight()
+        else:
+            self._write_inflight(snap, local)
+        self._tick_local = None
         return actions
 
     def snapshot(self, now: float) -> Snapshot:
@@ -265,15 +281,18 @@ class Loop:
 
     def run_forever(self) -> None:
         with chain_lock(self.rundir):
-            if shutil.which("caffeinate"):
-                subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
-            self.log(f"pwf run {self.ctx.chain}{' (shadow)' if self.ctx.shadow else ''}")
-            while not self.done:
-                try:
-                    self.tick()
-                except Exception:  # zero-touch: one bad tick must never end the instance
-                    self.log("tick crashed:\n" + traceback.format_exc())
-                time.sleep(int(self.cfg.get("tick_seconds", 60)))
+            try:
+                if shutil.which("caffeinate"):
+                    subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+                self.log(f"pwf run {self.ctx.chain}{' (shadow)' if self.ctx.shadow else ''}")
+                while not self.done:
+                    try:
+                        self.tick()
+                    except Exception:  # zero-touch: one bad tick must never end the instance
+                        self.log("tick crashed:\n" + traceback.format_exc())
+                    time.sleep(int(self.cfg.get("tick_seconds", 60)))
+            finally:
+                self._clear_inflight()
 
     def preview(self) -> Tuple[Snapshot, LocalFacts, List[Action]]:
         """Read-only: the snapshot, local facts and the actions a tick would take now."""
@@ -282,8 +301,57 @@ class Loop:
         return snap, local, state.decide(snap, self.sessions.running(), local, self.policy)
 
     # ---- facts ------------------------------------------------------------------------------------------------
+    def peer_chains(self) -> List[dict]:
+        """In-flight summaries of live sibling chains running on the same repository."""
+        return ops.peer_chains(self.ctx, exclude=self.rundir)
+
+    def _clear_inflight(self) -> None:
+        try:
+            (self.rundir / "inflight.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _write_inflight(self, snap: Snapshot, local: LocalFacts) -> None:
+        branches: List[str] = []
+        files: List[str] = []
+        running = self.sessions.running()
+        if snap.plan:
+            for p in snap.plan.prs:
+                if p.id in self._ended_this_tick or p.repo != self.ctx.repo:
+                    continue
+                pr = snap.prs.get(p.id)
+                if pr and pr.merged:
+                    continue
+                issues = [snap.children.get(n) for n in p.issues]
+                if all(i is None or i.state == "closed" or i.has("pwf/skip") for i in issues):
+                    continue
+                busy = (f"impl:{p.id}" in running or f"review:{p.id}" in running
+                        or p.id in self._started_this_tick)
+                open_pr = bool(pr and pr.state == "open" and not pr.merged)
+                ahead = local.ahead.get(p.id, 0) > 0
+                if not (open_pr or busy or ahead):
+                    continue
+                if p.branch and p.branch not in branches:
+                    branches.append(p.branch)
+                for f in (local.files.get(p.id) or p.files):
+                    if f and f not in files:
+                        files.append(f)
+        self._write_json_atomic(self.rundir / "inflight.json", {
+            "chain": self.ctx.chain,
+            "repo": self.ctx.repo,
+            "pid": os.getpid(),
+            "updated": self.clock(),
+            "branches": branches,
+            "files": files,
+        })
+
     def local_facts(self, snap: Snapshot) -> LocalFacts:
         lf = LocalFacts(manager_failures=self.manager_failures(snap))
+        for peer in self.peer_chains():
+            lf.peer_branches.update(peer["branches"])
+            for f in peer["files"]:
+                if f not in lf.peer_files:
+                    lf.peer_files.append(f)
         if not snap.plan:
             return lf
         running = self.sessions.running()
@@ -419,12 +487,16 @@ class Loop:
         self.log(f"action {k} {a.pr} {a.reason}")
         if k == "stop_all":
             self.sessions.stop_all()
+            self._clear_inflight()
         elif k == "stop":
             self.sessions.stop(a.data["key"])
         elif k == "manager":
             self.start_manager(snap, a.data["events"])
         elif k == "start_impl":
-            self.start_worker(snap, p, "new", "")
+            if self.start_worker(snap, p, "new", ""):
+                self._started_this_tick.add(p.id)
+                if self._tick_local is not None:
+                    self._write_inflight(snap, self._tick_local)
         elif k == "repair":
             self.start_repair(snap, p, pr, a.data["kind"])
         elif k == "push_open_pr":
@@ -455,6 +527,7 @@ class Loop:
         dump["questions"] = {e.split(":", 1)[1]: (self.prdir(e.split(":", 1)[1]) / "question.md").read_text()
                              for e in events if e.startswith("question:")
                              and (self.prdir(e.split(":", 1)[1]) / "question.md").exists()}
+        dump["peer_chains"] = self.peer_chains()
         snap_path.write_text(json.dumps(dump, ensure_ascii=False, indent=1))
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
@@ -607,6 +680,7 @@ class Loop:
             self.log(f"merged {p.id} #{pr.number} @ {sha[:10]}")
             if self.ctx.shadow:
                 return
+            self._ended_this_tick.add(p.id)
             try:
                 self.ctx.work.remove_worktree(p.repo, p.branch)
             except WorkError as exc:
@@ -617,6 +691,7 @@ class Loop:
         self.notifier.send(f"merge-failed:{p.id}:{sha[:12]}", f"{p.repo} PR #{pr.number} 合入被拒: {out[-300:]}")
 
     def handback(self, snap: Snapshot, p: PlanPR, data: dict) -> None:
+        self._ended_this_tick.add(p.id)
         for key in (f"impl:{p.id}", f"review:{p.id}"):
             self.sessions.stop(key)
         why = WHY_CN.get(data.get("why", ""), data.get("why", ""))

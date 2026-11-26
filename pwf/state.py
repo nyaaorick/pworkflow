@@ -258,6 +258,8 @@ def _slots(c: _Ctx) -> List[Action]:
     for p in c.starts:
         if slots <= 0:
             break
+        if p.branch in c.local.peer_branches or _overlap(c.files(p), c.local.peer_files):
+            continue
         if any(q.id != p.id and ((p.group and q.group == p.group) or _overlap(c.files(p), c.files(q)))
                for q in flying):
             continue
