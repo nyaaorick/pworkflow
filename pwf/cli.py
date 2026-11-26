@@ -65,6 +65,7 @@ def parser() -> argparse.ArgumentParser:
     put = sub.add_parser("plan-put", help="validate and publish a plan (always last)")
     put.add_argument("file")
     put.add_argument("--summary", default="")
+    put.add_argument("--basis", default=None, help="override snapshot basis fingerprint")
     ack = sub.add_parser("ack", help="mark an operator comment handled")
     ack.add_argument("comment_id", type=int)
     ack.add_argument("--note", default="")
@@ -153,7 +154,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif cmd == "snapshot":
         print(ops.snapshot_json(ctx))
     elif cmd == "plan-put":
-        plan = ops.plan_put(ctx, ops.read_text_arg(args.file), args.summary)
+        plan = ops.plan_put(ctx, ops.read_text_arg(args.file), args.summary, basis=args.basis or "")
         print(f"plan v{plan.v} posted ({len(plan.prs)} PRs)")
     elif cmd == "ack":
         ops.ack(ctx, args.comment_id, args.note)

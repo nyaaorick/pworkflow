@@ -461,6 +461,15 @@ class MergeGate(unittest.TestCase):
         acts = go(snap([plan_pr(main_fix=True)], {"P1": passed()}, main_ci="failure"))
         self.assertEqual(kinds(acts), ["merge"])
 
+    def test_red_ci_waits_while_main_is_red(self):
+        for state in ("failure", "error"):
+            acts = go(snap([plan_pr()], {"P1": passed(ci_state="failure")}, main_ci=state))
+            self.assertNotIn("repair", kinds(acts))
+
+    def test_the_main_fix_pr_repairs_its_ci_while_main_is_red(self):
+        (act,) = go(snap([plan_pr(main_fix=True)], {"P1": passed(ci_state="failure")}, main_ci="failure"))
+        self.assertEqual((act.kind, act.data["kind"]), ("repair", "ci"))
+
     def test_no_main_red_event_while_a_fix_is_in_flight(self):
         plan = [plan_pr(), plan_pr("F", [2], main_fix=True)]
         children = {1: child(1), 2: child(2)}

@@ -5,7 +5,7 @@ description: Diagnose a pworkflow PR over its limits (`triage:<id>`), answer a w
 
 # pwf-triage
 
-Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` when insertions conflict. The automation already tried and failed, so a third identical attempt is the one wrong answer. Everything you write to Gitea is Simplified Chinese. Raise attention only for a decision that is really the user's.
+Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` when insertions conflict. The automation already tried and failed, so a third identical attempt is the one wrong answer. Everything you write to Gitea is Simplified Chinese. Never ask the user to choose: take your first, most recommended option and record it with its reason (user 2026-11-25). Attention is only for what needs a person's action.
 
 ## 1. Diagnose before acting
 
@@ -23,13 +23,13 @@ Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` w
 | The PR is too big or mixes concerns | Re-cut. Drop it and plan smaller PRs with new ids and branches (the old branch stays as reference; name in `notes` what is worth reusing), splitting Issues where needed. |
 | It overlaps our own PRs, or an outside change voided the approach | Change the order (`after`, a shared `group`, corrected `files`). For a semantic conflict drop the PR and re-plan it from today's main with the new design in `notes`. |
 | Environment or infrastructure | Not the PR's fault, so do not burn attempts. A flaky test is a root cause: plan an Issue to fix it. What needs a person (credentials, runner, login) is attention. Bump `attempt` once the cause is cleared. |
-| The goal itself is in doubt (contradicts the root, needs a contract or cross-repository change, a Spec tag, credentials) | Attention on that Issue: the question, the options, your recommendation. Plan everything else. |
+| The goal itself is in doubt (contradicts the root, needs a contract or cross-repository change, a Spec tag) | Take your most recommended option that this chain can carry out; write the decision, the reason and the rejected options on the Issue. Only credentials or a person's action are attention. Plan everything else. |
 | Obsolete, duplicate, or already satisfied on main | Drop: remove it from the plan, close its open PR with a comment, close or re-home its Issues. |
-| The PR already failed after one bump, for the same reason | Do not bump again: the cut is wrong. Re-sequence it (re-cut or reorder) or raise attention. |
+| The PR already failed after one bump, for the same reason | Do not bump again: the cut is wrong. Re-sequence it (re-cut or reorder), or drop it from the plan with the reason on its Issue. |
 
 ## 3. Worker questions
 
-The question text is in the snapshot's `questions`. Apply the goal-or-path test of pwf-plan §3. A path question: choose the smallest reversible option inside the root's fence, and write the decision with its reason into that PR's `notes`. If it changes what "done" means, write it into the Issue too, because the reviewer reads the Issue. A goal question: attention with the question and the options; the PR waits. A question alone is no reason to bump `attempt`.
+The question text is in the snapshot's `questions`. Apply the goal-or-path test of pwf-plan §3. A path question: choose the smallest reversible option inside the root's fence, and write the decision with its reason into that PR's `notes`. If it changes what "done" means, write it into the Issue too, because the reviewer reads the Issue. A goal question: the same, take your most recommended option and write it into the Issue; attention only if the answer needs a person's action. A question alone is no reason to bump `attempt`.
 
 ## 4. `main-red`
 
@@ -41,7 +41,7 @@ The loop has already told the user; do not ask.
 
 ## 5. Conflicting insertions
 
-An insertion is the user's word and the latest wins over the plan. Apply it through Issues and the plan, plan-put, then ack. Two that contradict each other (both unacked, or a newer one that reverses what you applied without saying it replaces it): apply neither, raise attention naming both comment ids and the options, and ack both; the user's answer arrives as a new insertion. One that says it replaces or cancels an earlier one wins. An ambiguous one gets a single short question as attention.
+An insertion is the user's word and the latest wins over the plan. Apply it through Issues and the plan, plan-put, then ack. Two that contradict each other: the newer one wins; apply it, and ack both with a note naming what was overridden. One that says it replaces or cancels an earlier one wins. An ambiguous one: apply the most plausible reading and state that reading in the ack note.
 
 ## 6. Finish
 

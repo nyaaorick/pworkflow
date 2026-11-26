@@ -137,6 +137,10 @@ class Work:
     def head(self, path) -> str:
         return self._git(["rev-parse", "HEAD"], path)
 
+    def dirty(self, path) -> bool:
+        """Whether the working tree has uncommitted tracked changes, staged changes, or merge conflicts."""
+        return bool(self._git(["status", "--porcelain", "--untracked-files=no"], path).strip())
+
     def ahead(self, path, base: str = "origin/main") -> int:
         return int(self._git(["rev-list", "--count", f"{base}..HEAD"], path))
 

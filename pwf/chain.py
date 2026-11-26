@@ -145,4 +145,4 @@ def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[floa
     main_ci = _ci(forge, repo, main_sha)[0]
     return Snapshot(root=root, children=children, plan=plan, prs=prs, fingerprint=fingerprint(root, children),
                     main_ci=main_ci, main_red_after_ours=main_ci in _RED and main_sha in merge_shas,
-                    operator=operator, now=now)
+                    operator=operator, now=now, main_sha=main_sha)

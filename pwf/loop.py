@@ -12,7 +12,7 @@ import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import chain, markers, memory, ops, prompts, reviewflow, state
 from .act import Privileged
@@ -22,6 +22,119 @@ from .notify import Notifier
 from .sessions import Sessions, chain_lock
 from .work import WorkError
 
+_LOG_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+_LOG_FAIL = re.compile(r"^\s*not ok\b|##\[error\]|npm ERR!|Traceback \(most recent|^\s*(Error|FAIL)\b|"
+                       r"Process completed with exit code [1-9]")
+_RUN_JOB = re.compile(r"/actions/runs/(\d+)/jobs/(\d+)/?$")
+_CTX_EVENT = re.compile(r"\s+\([^()]*\)$")
+_INFRA_LOG = re.compile(
+    r"all predefined address pools have been fully subnetted"
+    r"|Error response from daemon:"
+    r"|failed to create network",
+    re.I,
+)
+_JOB_TEARDOWN = re.compile(r"Job (?:'.*?' )?failed|Cleaning up container")
+_CODE_FAIL = re.compile(
+    r"(?m)(?:^\s*not ok\b|not ok |^\s*FAIL\b|FAIL |AssertionError|error TS|"
+    r"Process completed with exit code|Traceback \(most recent|"
+    r"##\[error\]|npm ERR!|^\s*Error\b|exitcode '[1-9])"
+)
+
+
+def _match_job_name(job_name: str, context: str) -> bool:
+    name = (job_name or "").strip()
+    ctx = (context or "").strip()
+    if not name or not ctx:
+        return False
+    if name == ctx:
+        return True
+    seg = ctx.rsplit(" / ", 1)[-1]
+    if name == seg:
+        return True
+    return name == _CTX_EVENT.sub("", seg).strip()
+
+
+def is_infra_ci_failure(log: str, steps: Sequence[dict] = ()) -> bool:
+    """Whether a failing CI job looks like a runner/Docker infrastructure failure rather than a code failure."""
+    clean = "\n".join(_LOG_STAMP.sub("", line) for line in (log or "").splitlines())
+    if _INFRA_LOG.search(clean):
+        return True
+    conclusions = [str(s.get("conclusion") or "").lower() for s in steps] if steps else []
+    if conclusions and all(c in ("cancelled", "skipped") for c in conclusions):
+        return True
+    if any(c == "failure" for c in conclusions):
+        return False
+    if clean.strip() and not _JOB_TEARDOWN.search(clean) and not _CODE_FAIL.search(clean):
+        return True
+    return False
+
+
+def _inspect_ci_failures(forge, repo: str, sha: str) -> Tuple[bool, List[int], List[int], str]:
+    """Inspect failing statuses for `sha`. Returns `(all_infra, unique_run_ids, sorted_job_ids, details_text)`."""
+    st = (forge.combined_status(repo, sha) if sha else None) or {}
+    failing = [s for s in st.get("statuses") or [] if s.get("status") in ("failure", "error")]
+    details = "\n".join(f"- {s.get('context')}: {s.get('status')} {s.get('target_url')}" for s in failing)
+    if not failing:
+        return False, [], [], details
+    run_jobs_fn = getattr(forge, "run_jobs", None)
+    jobs_cache: Dict[int, List[dict]] = {}
+    run_ids: List[int] = []
+    job_ids: List[int] = []
+    all_infra = True
+    for s in failing:
+        m = _RUN_JOB.search(s.get("target_url") or "")
+        if not m:
+            all_infra = False
+            continue
+        run_id, job_id = int(m.group(1)), int(m.group(2))
+        if run_id not in run_ids:
+            run_ids.append(run_id)
+        if job_id not in job_ids:
+            job_ids.append(job_id)
+        if run_id not in jobs_cache:
+            if callable(run_jobs_fn):
+                try:
+                    raw_jobs = run_jobs_fn(repo, run_id)
+                    jobs_cache[run_id] = (list(raw_jobs.get("jobs") or []) if isinstance(raw_jobs, dict)
+                                          else list(raw_jobs or []))
+                except (ForgeError, OSError):
+                    jobs_cache[run_id] = []
+            else:
+                jobs_cache[run_id] = []
+        job = next((j for j in jobs_cache[run_id] if str(j.get("id")) == str(job_id)), None)
+        if job is None:
+            ctx = s.get("context") or ""
+            job = next((j for j in jobs_cache[run_id] if _match_job_name(j.get("name") or "", ctx)), None)
+        steps = (job.get("steps") or ()) if isinstance(job, dict) else ()
+        try:
+            raw_log = forge.job_log(repo, job_id)
+            excerpt = ci_excerpt(raw_log)
+        except (ForgeError, OSError) as exc:
+            raw_log = ""
+            excerpt = f"(log unavailable: {exc})"
+        details += f"\n\nLog excerpt of {s.get('context')} (job {job_id}):\n{excerpt}"
+        if not is_infra_ci_failure(raw_log, steps):
+            all_infra = False
+    return all_infra and bool(run_ids), run_ids, sorted(job_ids), details
+
+
+def ci_excerpt(log: str, budget: int = 12000) -> str:
+    """The failure blocks of a CI job log (each marker line and the lines after it) and its last lines."""
+    lines = [_LOG_STAMP.sub("", line) for line in log.splitlines()]
+    keep = set(range(max(0, len(lines) - 25), len(lines)))
+    for i, line in enumerate(lines):
+        if _LOG_FAIL.search(line):
+            keep.update(range(max(0, i - 2), min(len(lines), i + 30)))
+    out, prev = [], -2
+    for i in sorted(keep):
+        if i != prev + 1:
+            out.append("…")
+        out.append(lines[i])
+        prev = i
+    text = "\n".join(out)
+    return text if len(text) <= budget else text[:budget // 2] + "\n…\n" + text[-budget // 2:]
+
+
 REPAIR_CN = {"review": "审查意见", "ci": "CI 失败", "conflict": "与 main 冲突"}
 WHY_CN = {"pr-closed": "PR 被关闭", "foreign-push": "分支上有他人的提交"}
 TICK_ERRORS = (ForgeError, WorkError, reviewflow.ReviewInvalid, OSError, ValueError, KeyError)
@@ -29,13 +142,15 @@ TICK_ERRORS = (ForgeError, WorkError, reviewflow.ReviewInvalid, OSError, ValueEr
 
 class Loop:
     def __init__(self, ctx: ops.Ctx, clock=time.time, sessions: Optional[Sessions] = None,
-                 notifier: Optional[Notifier] = None, priv: Optional[Privileged] = None):
+                 notifier: Optional[Notifier] = None, priv: Optional[Privileged] = None,
+                 disk_free: Optional[Callable[[Path], int]] = None):
         self.ctx, self.cfg, self.clock = ctx, ctx.cfg, clock
         self.rundir = ctx.rundir
         self.policy = Policy(**self.cfg.get("policy", {}))
         self.sessions = sessions or Sessions(self.rundir, self.cfg["clis"], self.cfg["roles"], clock=clock)
         self.notifier = notifier or Notifier(self.cfg, self.rundir, ctx.shadow)
         self.priv = priv or Privileged(ctx.forge, self.cfg, self.rundir, ctx.shadow)
+        self._disk_free = disk_free
         self.cache: dict = {}
         self.down_since = 0.0
         self.labels_ok = False
@@ -43,6 +158,9 @@ class Loop:
         self.spec_checked, self.spec_pending_since, self.draining = 0.0, 0.0, False
         self.memory_no = 0
         self.merge_backoff: Dict[Tuple[str, str], float] = {}
+        self.infra_rerun_at: Dict[Tuple[str, str], float] = {}
+        self.main_rerun_backoff: Dict[str, float] = {}
+        self.low_disk_since = 0.0
         self.default_branches: Dict[str, str] = {}
         self.done = False
 
@@ -79,12 +197,57 @@ class Loop:
             snap = self.snapshot(now)
         if active:
             self.refresh_spec(now)
+            if snap.main_ci in ("failure", "error") and snap.main_sha:
+                try:
+                    if self.maybe_rerun_main_infra(snap):
+                        snap = self.snapshot(now)
+                except TICK_ERRORS as exc:
+                    self.log(f"main infra rerun failed: {exc}")
         local = self.local_facts(snap)
         actions = state.decide(snap, self.sessions.running(), local, self.policy)
         self.prune_manager_runs(snap, actions)
-        if self.draining:
+        low_disk = False
+        if active and self.policy.min_free_gb > 0:
+            try:
+                free = self.free_bytes()
+            except OSError as exc:
+                self.log(f"disk usage check failed: {exc}")
+                free = None
+            if free is not None and free < self.policy.min_free_gb * (1024 ** 3):
+                low_disk = True
+                self.low_disk_since = self.low_disk_since or now
+                free_gb = free / (1024 ** 3)
+                self.log(f"low disk: {free_gb:.2f} GB free (< {self.policy.min_free_gb} GB); suppressing start_impl")
+                try:
+                    self.notifier.send(
+                        f"low-disk:{int(self.low_disk_since)}",
+                        f"磁盘剩余空间不足 ({free_gb:.1f} GB < {self.policy.min_free_gb} GB), "
+                        "pworkflow 暂停启动新实现任务, 合入与清理继续。",
+                    )
+                except OSError as exc:
+                    self.log(f"low-disk notify failed: {exc}")
+            elif free is not None:
+                self.low_disk_since = 0.0
+        if self.draining or low_disk:
             actions = [a for a in actions if a.kind != "start_impl"]
-        for action in actions:
+        if any(a.kind == "manager" for a in actions) and any(a.kind == "close_issues" for a in actions):
+            closed_any = False
+            for action in actions:
+                if action.kind == "close_issues":
+                    try:
+                        self.execute(action, snap)
+                        closed_any = True
+                    except TICK_ERRORS as exc:
+                        self.log(f"{action.kind} {action.pr} failed: {exc}")
+            if closed_any:
+                try:
+                    snap = self.snapshot(now)
+                except (ForgeError, ValueError) as exc:
+                    self.log(f"refreshing snapshot after close_issues failed: {exc}")
+            actions_to_run = [a for a in actions if a.kind != "close_issues"]
+        else:
+            actions_to_run = actions
+        for action in actions_to_run:
             try:
                 self.execute(action, snap)
             except TICK_ERRORS as exc:
@@ -120,9 +283,11 @@ class Loop:
 
     # ---- facts ------------------------------------------------------------------------------------------------
     def local_facts(self, snap: Snapshot) -> LocalFacts:
-        lf = LocalFacts(manager_failures=self.manager_runs())
+        lf = LocalFacts(manager_failures=self.manager_failures(snap))
         if not snap.plan:
             return lf
+        running = self.sessions.running()
+        now = self.clock()
         fetched = set()
         for p in snap.plan.prs:
             for role in ("implementer", "reviewer"):
@@ -132,6 +297,10 @@ class Loop:
             if question.exists():
                 lf.questions[p.id] = question.read_text()
             pr = snap.prs.get(p.id)
+            if pr is not None and pr.state == "open" and not pr.merged:
+                at = self.merge_backoff.get((p.id, pr.head_sha), 0.0)
+                if at and (now - at) < 1800:
+                    lf.merge_held.add(p.id)
             try:                                  # one PR's Git trouble must not stop the tick
                 path = self.ctx.work.worktree_path(p.repo, p.branch)
                 if (pr and pr.merged) or not path.exists():
@@ -144,8 +313,12 @@ class Loop:
                 lf.files[p.id] = self.ctx.work.changed_files(path, base)
                 lf.delivered[p.id] = (self.prdir(p.id) / "pr.md").exists()
                 lf.unpushed[p.id] = self.ctx.work.unpushed(path, p.branch)
-                if pr and pr.state == "open":
+                if pr is not None and pr.state == "open":
                     lf.foreign_push[p.id] = self.ctx.work.foreign(path, p.branch)
+                    if lf.unpushed[p.id] and self.ctx.work.dirty(path):
+                        lf.unpushed[p.id] = False
+                        if f"impl:{p.id}" not in running:
+                            self.log(f"warning: worktree of {p.id} is dirty; holding push of unpushed commits")
             except TICK_ERRORS as exc:
                 self.log(f"local facts of {p.id} failed: {exc}")
         return lf
@@ -286,14 +459,16 @@ class Loop:
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
                "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA}
-        env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path), "PYTHONPATH": str(ops.HOME)}
+        env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path),
+               "PYTHONPATH": str(ops.HOME), "PWF_SNAPSHOT_BASIS": snap.fingerprint}
         if self.ctx.shadow:
             env["PWF_SHADOW"] = "1"
         started = self.sessions.spawn("manager", "manager", "", 0, str(ops.HOME), prompts.manager(ctx, events),
                                       self.timeout("manager"), kind=",".join(events), env=env)
         if started:
             runs = self.manager_runs()
-            self.save_manager_runs({**runs, **{e: runs.get(e, 0) + 1 for e in events}})
+            keys = [self.run_key(e, snap) for e in events]
+            self.save_manager_runs({**runs, **{k: runs.get(k, 0) + 1 for k in keys}})
         else:
             self.notifier.send("no-cli:manager", "没有可用的 CLI 运行调度器 (全部缺失或额度用尽)。")
 
@@ -328,9 +503,57 @@ class Loop:
             hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
             details = hit[0].body if hit else ""
         elif kind == "ci":
-            st = self.ctx.forge.combined_status(p.repo, pr.head_sha)
-            details = "\n".join(f"- {s.get('context')}: {s.get('status')} {s.get('target_url')}"
-                                for s in st.get("statuses") or [] if s.get("status") not in ("success", "pending"))
+            all_infra, run_ids, job_ids, details = _inspect_ci_failures(self.ctx.forge, p.repo, pr.head_sha)
+            policy = getattr(self, "policy", None) or Policy()
+            operator = getattr(self.ctx, "operator", None)
+            attempt = getattr(p, "attempt", 1)
+            comments = getattr(pr, "comments", ())
+            clock = getattr(self, "clock", time.time)
+            now = clock()
+            reruns = markers.find(comments, "rerun", author=operator, pr=p.id, sha=pr.head_sha, attempt=attempt)
+            if all_infra and run_ids:
+                cur_jobs_str = ",".join(str(j) for j in job_ids)
+                last_comment, last_fields = reruns[-1] if reruns else (None, {})
+                mem_at = getattr(self, "infra_rerun_at", {}).get((p.id, pr.head_sha), 0.0)
+                try:
+                    comment_at = chain.iso_epoch(getattr(last_comment, "created_at", "")) if last_comment else 0.0
+                except ValueError:
+                    comment_at = 0.0
+                last_at = max(mem_at, comment_at)
+                pr_ci_since = float(getattr(pr, "ci_since", 0.0) or 0.0)
+                last_jobs_str = last_fields.get("jobs", "")
+                new_job = bool(last_jobs_str) and cur_jobs_str != last_jobs_str
+                if (last_at > 0 and (now - last_at) < policy.infra_rerun_cooldown_seconds
+                        and not new_job and pr_ci_since <= last_at):
+                    if hasattr(self, "log"):
+                        self.log(f"infra rerun cooldown active for {p.id} #{pr.number} @ {pr.head_sha[:10]}; "
+                                 "waiting for fresh CI status")
+                    return
+                if len(reruns) < policy.max_infra_reruns and callable(getattr(self.ctx.forge, "rerun_run", None)):
+                    reran_ids: List[int] = []
+                    for run_id in run_ids:
+                        try:
+                            self.ctx.forge.rerun_run(p.repo, run_id)
+                            reran_ids.append(run_id)
+                        except ForgeError as exc:
+                            if hasattr(self, "log"):
+                                self.log(f"rerun_run failed for {p.id} #{pr.number} run {run_id}: {exc}")
+                    if reran_ids:
+                        if hasattr(self, "infra_rerun_at"):
+                            self.infra_rerun_at[(p.id, pr.head_sha)] = now
+                        run_str = ",".join(str(r) for r in reran_ids)
+                        self.ctx.forge.comment(
+                            p.repo, pr.number,
+                            f"{markers.fmt('rerun', pr=p.id, sha=pr.head_sha, run=run_str, jobs=cur_jobs_str, attempt=attempt)}\n"
+                            f"CI 失败判定为基础设施/runner 故障, pworkflow 自动重跑 run {run_str} "
+                            f"(第 {len(reruns) + 1}/{policy.max_infra_reruns} 次)。\n",
+                        )
+                        if hasattr(self, "log"):
+                            self.log(f"reran infra CI for {p.id} #{pr.number} @ {pr.head_sha[:10]} "
+                                     f"runs={reran_ids} ({len(reruns) + 1}/{policy.max_infra_reruns})")
+                        return
+                    if hasattr(self, "log"):
+                        self.log(f"all rerun_run calls failed for {p.id} #{pr.number}; falling back to AI repair")
         else:
             self.ctx.work.fetch(p.repo)
         if self.start_worker(snap, p, kind, details):
@@ -374,7 +597,8 @@ class Loop:
 
     def merge(self, p: PlanPR, pr: PullRequest, sha: str) -> None:
         key = (p.id, sha)
-        if self.clock() - self.merge_backoff.get(key, 0.0) < 1800:
+        at = self.merge_backoff.get(key, 0.0)
+        if at and self.clock() - at < 1800:
             return
         hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
         conclusion = self.review_dir(p.id, hit[1]["sha"]) / "conclusion.md" if hit else None
@@ -464,21 +688,132 @@ class Loop:
     def save_manager_runs(self, runs: Dict[str, int]) -> None:
         (self.rundir / "manager-runs.json").write_text(json.dumps(runs))
 
-    def prune_manager_runs(self, snap: Snapshot, actions: List[Action]) -> None:
-        """An event the manager resolved is forgotten; one at the limit stays until the user steps in."""
-        if "manager" in self.sessions.running() or snap.root.has("pwf/pause"):
-            return
-        present = {e for a in actions if a.kind == "manager" for e in a.data["events"]}
+    def _write_json_atomic(self, path: Path, data: dict) -> bool:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            return True
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.log(f"warning: failed to write {path.name}: {exc}")
+            return False
+
+    def maybe_rerun_main_infra(self, snap: Snapshot) -> bool:
+        """If main is red solely from infra/runner failures and below the rerun cap for this SHA, rerun it."""
+        if snap.main_ci not in ("failure", "error") or not snap.main_sha:
+            return False
+        if not callable(getattr(self.ctx.forge, "rerun_run", None)):
+            return False
+        path = self.rundir / "main-reruns.json"
+        raw = self._json(path)
+        if raw.get("sha") == snap.main_sha:
+            count = int(raw.get("count", 0))
+            last_at = float(raw.get("at", 0.0))
+            last_jobs = [int(j) for j in (raw.get("jobs") or [])]
+            backoff_at = float(raw.get("backoff_at", 0.0))
+        else:
+            count, last_at, last_jobs, backoff_at = 0, 0.0, [], 0.0
+        now = self.clock()
+        cooldown = self.policy.infra_rerun_cooldown_seconds
+        last_backoff = max(backoff_at, self.main_rerun_backoff.get(snap.main_sha, 0.0))
+        if last_backoff > 0 and (now - last_backoff) < cooldown:
+            return False
+        if count >= self.policy.max_infra_reruns:
+            return False
+        all_infra, run_ids, job_ids, _details = _inspect_ci_failures(self.ctx.forge, self.ctx.repo, snap.main_sha)
+        if not all_infra or not run_ids:
+            return False
+        if last_at > 0 and (now - last_at) < cooldown and (not last_jobs or job_ids == last_jobs):
+            return False
+        reran_ids: List[int] = []
+        for run_id in run_ids:
+            try:
+                self.ctx.forge.rerun_run(self.ctx.repo, run_id)
+                reran_ids.append(run_id)
+            except ForgeError as exc:
+                self.log(f"rerun_run failed for {self.ctx.repo} main run {run_id}: {exc}")
+        if not reran_ids:
+            self.main_rerun_backoff[snap.main_sha] = now
+            self._write_json_atomic(path, {"sha": snap.main_sha, "count": count, "at": last_at,
+                                           "jobs": last_jobs, "backoff_at": now})
+            return False
+        self._write_json_atomic(path, {"sha": snap.main_sha, "count": count + 1, "at": now, "jobs": job_ids})
+        self.log(f"reran main infra CI for {self.ctx.repo}@{snap.main_sha[:10]} "
+                 f"runs={reran_ids} ({count + 1}/{self.policy.max_infra_reruns})")
+        return True
+
+    @staticmethod
+    def run_key(event: str, snap: Snapshot) -> str:
+        """`issues-changed` counts per chain fingerprint and `main-red` per `main_sha`, so only runs that
+        left the same state unresolved add up."""
+        if event == "issues-changed":
+            return f"{event}@{snap.fingerprint}"
+        if event == "main-red":
+            main_sha = getattr(snap, "main_sha", "") or ""
+            return f"{event}@{main_sha}" if main_sha else event
+        return event
+
+    def manager_failures(self, snap: Snapshot) -> Dict[str, int]:
         runs = self.manager_runs()
-        kept = {e: n for e, n in runs.items() if e in present or n >= self.policy.max_manager_failures}
+        out = {e: n for e, n in runs.items()
+               if not e.startswith("issues-changed") and e != "main-red" and not e.startswith("main-red@")}
+        current_ic = runs.get(self.run_key("issues-changed", snap))
+        if current_ic:
+            out["issues-changed"] = current_ic
+        main_ci = getattr(snap, "main_ci", None)
+        if main_ci is None or main_ci in ("failure", "error"):
+            current_mr = runs.get(self.run_key("main-red", snap))
+            if current_mr:
+                out["main-red"] = current_mr
+        return out
+
+    def prune_manager_runs(self, snap: Snapshot, actions: List[Action]) -> None:
+        """An event the manager resolved is forgotten; one at the limit stays until the user steps in. Counts of
+        `issues-changed` for an older chain state and `main-red` for an older/green main are dropped."""
+        runs = self.manager_runs()
+        current_ic = self.run_key("issues-changed", snap)
+        main_ci = getattr(snap, "main_ci", None)
+        main_is_red = main_ci is None or main_ci in ("failure", "error")
+        current_mr = self.run_key("main-red", snap) if main_is_red else None
+        stale = {e for e in runs
+                 if (e.startswith("issues-changed") and e != current_ic)
+                 or ((e == "main-red" or e.startswith("main-red@")) and e != current_mr)}
+        if "manager" in self.sessions.running() or snap.root.has("pwf/pause"):
+            if stale:
+                self.save_manager_runs({e: n for e, n in runs.items() if e not in stale})
+            return
+        present = {self.run_key(e, snap) for a in actions if a.kind == "manager" for e in a.data["events"]}
+        kept = {e: n for e, n in runs.items()
+                if e not in stale and (e in present or n >= self.policy.max_manager_failures)}
         if kept != runs:
             self.save_manager_runs(kept)
+
+    def free_bytes(self) -> int:
+        if self._disk_free is not None:
+            return int(self._disk_free(self.rundir))
+        return shutil.disk_usage(self.rundir).free
 
     def timeout(self, role: str) -> float:
         return float(self.cfg.get("timeouts", {}).get(role, 3600))
 
     def log(self, msg: str) -> None:
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
-        print(line, flush=True)
-        with open(self.rundir / "loop.log", "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        try:
+            print(line, flush=True)
+        except OSError:
+            pass
+        try:
+            with open(self.rundir / "loop.log", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            try:
+                print(f"warning: failed to append loop.log: {exc}", file=sys.stderr, flush=True)
+            except OSError:
+                pass

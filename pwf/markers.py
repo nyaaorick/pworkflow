@@ -1,6 +1,6 @@
 """Hidden markers that carry facts Gitea has no field for: `<!-- pwf:KIND k=v k=v -->`.
 
-Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, refire, retro, ack, condition, operator.
+Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator.
 Only comments written by the operator login count; others may forge markers (state/chain filter by author).
 """
 from __future__ import annotations

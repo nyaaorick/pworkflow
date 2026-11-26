@@ -110,15 +110,15 @@ def child_new(ctx: Ctx, title: str, body: str) -> int:
     return n
 
 
-def plan_put(ctx: Ctx, text: str, summary: str) -> Plan:
-    """Validate, stamp the basis on the chain as it is now, post the plan comment on the root."""
+def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
+    """Validate, stamp the basis (explicit, $PWF_SNAPSHOT_BASIS, or current), post the plan comment on the root."""
     plan = Plan.from_json(text)
     snap = chain.read_snapshot(ctx.forge, ctx.chain, ctx.operator)
     errors = plan.validate(set(snap.children))
     errors += [f"plan PR {p.id!r}: phase 1 PRs stay in {ctx.repo}" for p in plan.prs if p.repo != ctx.repo]
     if errors:
         raise SystemExit("plan rejected:\n  " + "\n  ".join(errors))
-    plan.basis = snap.fingerprint
+    plan.basis = (basis or "").strip() or os.environ.get("PWF_SNAPSHOT_BASIS", "").strip() or snap.fingerprint
     plan.v = (snap.plan.v + 1) if snap.plan else 1
     ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow 计划更新。"))
     return plan

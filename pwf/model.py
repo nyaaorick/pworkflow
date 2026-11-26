@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 LABELS = ("pwf/chain", "pwf/go", "pwf/pause", "pwf/managed", "pwf/skip", "pwf/attention", "pwf/memory")
 LABEL_COLORS = {"pwf/chain": "#1d76db", "pwf/go": "#0e8a16", "pwf/pause": "#fbca04", "pwf/managed": "#5319e7",
@@ -212,6 +212,7 @@ class Snapshot:
     main_red_after_ours: bool             # main is red and its head commit merged one of our plan PRs
     operator: str                         # login whose "/pwf" comments are user insertions
     now: float
+    main_sha: str = ""                    # commit SHA of the root repository's default branch head
 
 
 @dataclass
@@ -241,6 +242,7 @@ class LocalFacts:
     failures: Dict[str, int] = field(default_factory=dict)       # "role:prid:attempt" -> failed sessions
     manager_failures: Dict[str, int] = field(default_factory=dict)   # event key -> failed manager sessions
     questions: Dict[str, str] = field(default_factory=dict)      # PR id -> worker question awaiting the manager
+    merge_held: Set[str] = field(default_factory=set)            # PR ids currently in merge_backoff for their head
 
 
 @dataclass
@@ -249,6 +251,10 @@ class Policy:
     max_session_failures: int = 2
     ci_stuck_minutes: int = 60
     max_manager_failures: int = 2
+    max_infra_reruns: int = 2             # per PR head (and per main SHA) before falling back to AI / giving up
+    infra_rerun_cooldown_seconds: float = 300.0  # minimum wait on stale status after a rerun before acting again
+    min_free_gb: float = 5.0              # suppress start_impl when free disk on rundir drops below this
+    max_merges_per_tick: int = 0          # 0 = unlimited; when > 0, cap merges per tick
 
 
 @dataclass

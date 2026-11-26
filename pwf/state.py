@@ -75,6 +75,15 @@ def decide(snap: Snapshot, running: Dict[str, Session], local: LocalFacts, polic
         out += _stops(c)
         for p in c.plan.prs:
             _per_pr(c, p)
+    if policy.max_merges_per_tick > 0:
+        kept, merges = [], 0
+        for a in c.plain:
+            if a.kind == "merge":
+                if merges >= policy.max_merges_per_tick:
+                    continue
+                merges += 1
+            kept.append(a)
+        c.plain = kept
     out += _manager(c)
     out += c.plain
     out += _slots(c)
@@ -217,6 +226,8 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     elif pr.mergeable is None:
         return
     elif pr.ci_state in ("failure", "error"):
+        if c.snap.main_ci in ("failure", "error") and not p.main_fix:
+            return                      # a red main fails every PR's CI: only its fix repairs; the rest wait for green
         repair("ci")
     elif pr.ci_state in ("pending", ""):
         if c.snap.now - pr.ci_since > c.policy.ci_stuck_minutes * 60:
@@ -231,7 +242,7 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
             text = f"{p.repo} 的主干 CI 为红色，计划 PR {p.id} 暂缓合并。"
             c.plain.append(Action("notify", p.id, "main is red, merge held",
                                   {"key": f"main-red:{p.repo}", "text": text}))
-        else:
+        elif p.id not in c.local.merge_held:
             c.plain.append(Action("merge", p.id, "decision holds, CI green", {"sha": head}))
 
 

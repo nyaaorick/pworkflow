@@ -65,7 +65,7 @@ native "blocked by"; cross-repository dependencies are not used in phase 1 (§18
 | Take-over | The manager adds `pwf/managed`, assigns the Issue to the account pworkflow uses and comments 「由 pwf 接管」 with the root link. Removing the label hands the Issue back and stops its sessions. pworkflow acts only on `pwf/managed` Issues of its own chain. |
 | Skip | The user adds `pwf/skip` to a child. |
 | Memory | One Spec Issue labelled `pwf/memory` holds the lessons (§13). |
-| Needs the user | pworkflow adds `pwf/attention` and sends a Feishu DM to the user (`lead_dm.py --to me`). The user answers with `/pwf answer …`. |
+| Needs the user | Only work no option avoids: credentials, an account, hardware or a person's action. pworkflow adds `pwf/attention` and sends a Feishu DM to the user (`lead_dm.py --to me`). Choices are never put to the user: the manager takes its most recommended option and records it (user 2026-11-25). |
 
 Labels `pwf/chain`, `pwf/go`, `pwf/pause`, `pwf/managed`, `pwf/skip`, `pwf/attention` and `pwf/memory`. No status labels: implementation, review and merge state are read from the PR and CI. The instance creates
 missing labels on its first start (§18). The chain's children are the root's native dependencies (plan D5).
@@ -123,7 +123,7 @@ blocked → ready → implementing → PR open → reviewing ─pass / condition
                                     ↑          │        └ conditional pass: the reviewer opens one Issue per condition → the manager re-plans
                                     ↑          └fail→ repair (≤ 2 rounds) → review again
                                     └──── conflict or red CI → repair (no new review, Spec v2.18i) ←─┘
-              any step unsure → attention (paused until answered)
+              a choice → the manager takes its recommended option and records it; only a person's action → attention
 ```
 
 The loop's priority each tick is "finish before starting": merge what is mergeable → repair open PRs → review open
@@ -210,6 +210,28 @@ through the normal flow. The user is notified, not asked.
 - A CLI that reports its usage limit stops receiving work until its reset (agent-autoloop #356).
 - A write whose outcome is unknown is re-read from Gitea before any retry.
 - The host stays awake (`caffeinate`) and the Gitea tunnel is checked each tick.
+- **Infra/runner CI auto-rerun:** before spawning an AI `ci` repair session, the loop classifies failing job logs and
+  step conclusions (`is_infra_ci_failure`: Docker daemon/network startup failures, step-0 all-cancelled/skipped jobs, or
+  abrupt mid-run runner truncation with no failed step conclusion or error markers). When all failing jobs are
+  infrastructure failures, the loop reruns each failing workflow run via Gitea Actions up to `policy.max_infra_reruns`
+  times per `(pr, head_sha, attempt)` (persisted with a `<!-- pwf:rerun pr=... sha=... run=... jobs=... attempt=... -->`
+  marker that does not consume `repair` budget, guarded by `policy.infra_rerun_cooldown_seconds` against stale status
+  and falling back to AI repair if every `rerun_run` call fails); once exhausted or mixed with a real code failure, it
+  falls back to AI repair. The same classifier reruns `main` infra failures (tracked atomically per `main_sha` with
+  cooldown and backoff in `main-reruns.json`) and refreshes the snapshot so green PRs unblock immediately.
+- **`main-red` per-SHA lifecycle:** manager runs for `main-red` are counted per `main_sha` (`main-red@<sha>`); stale
+  entries from earlier SHAs or after `main` turns green are pruned automatically.
+- **Snapshot-basis race protection:** the manager receives `PWF_SNAPSHOT_BASIS=<fingerprint>` in its environment (after
+  any same-tick `close_issues` actions complete and refresh the snapshot), and `plan-put` stamps `basis` from `--basis`,
+  `PWF_SNAPSHOT_BASIS`, or the live fingerprint so concurrent Issue additions (e.g., review condition Issues opened
+  while the manager runs) trigger `issues-changed` on the next tick.
+- **Host safety guards and merge pacing:** `Loop.log()` catches `OSError` (e.g., `ENOSPC`) instead of crashing
+  `run_forever()`; when free space on `rundir` drops below `policy.min_free_gb` (default 5 GB), `start_impl` is
+  suppressed and a per-episode `low-disk:<ts>` notification is sent (resetting after recovery) while merges and worktree
+  cleanups continue; open-PR worktrees with tracked uncommitted edits, staged changes, or merge conflicts
+  (`git status --porcelain --untracked-files=no`) never auto-push unpushed commits until clean (ignoring untracked build
+  artifacts); optional `policy.max_merges_per_tick` (default `0`, unlimited) caps merges per tick while skipping PRs in
+  `merge_backoff` (`LocalFacts.merge_held`) so backed-off PRs never starve ready ones.
 
 ## 15. Implementation
 
@@ -265,10 +287,10 @@ Feishu DM to the user (`lead_dm.py --to me`), once per situation.
 | 17 | Several Issues belong in one PR | One PR, one `Closes` each (§7) | ✓ |
 | 18 | An Issue is already done on main | Verify on main, comment the evidence, close | ◐ |
 | 19 | Duplicate Issues | Close the duplicate with a link | ◐ |
-| 20 | An Issue is unclear | The manager decides and rewrites it; a question about the goal itself becomes attention | ✓ |
+| 20 | An Issue is unclear | The manager decides and rewrites it, goal questions included: it takes its most recommended option and records the decision on the Issue (user 2026-11-25) | ✓ |
 | 21 | Acceptance cannot be verified | The condition moves to its own Issue (§7) | ✓ |
 | 22 | Part of an Issue needs credentials, an external account, hardware or a person's action | That part becomes its own Issue with `pwf/attention`; the rest proceeds | ✓ |
-| 23 | An Issue needs a cross-repository contract change or a Spec tag | Phase 1: `pwf/attention`, not started | ✓ |
+| 23 | An Issue needs a cross-repository contract change or a Spec tag | Phase 1: the manager takes the best option inside the repository; `pwf/attention` only when none exists | ✓ |
 | 24 | A teammate has an open PR on the same Issue or files | Plan around it; never take over someone else's PR | ◐ |
 | 25 | A dependency cycle or an inconsistent plan | The manager re-cuts | ✓ |
 
@@ -280,7 +302,7 @@ Feishu DM to the user (`lead_dm.py --to me`), once per situation.
 | 27 | The worker exits with an error or without commits | A fresh session with the same brief; after two, triage | ◐ |
 | 28 | The worker hangs past the timeout | Stopped and replaced; after two, triage (§14) | ✓ |
 | 29 | The worker dies with uncommitted work | The next session resumes from the worktree as it was left | ◐ |
-| 30 | The worker raises a question | The manager decides; a goal-level question becomes attention | ✓ |
+| 30 | The worker raises a question | The manager decides it, a goal-level question too, and records the decision | ✓ |
 | 31 | The worker changes things outside the plan | The review fails it | ◐ |
 | 32 | A CLI hits its usage limit, its login expires or its model API is down | That CLI is held until it recovers; the role's fallback CLI takes over (§12, §14) | ✓ |
 | 33 | The environment fails: dependency install, toolchain, full disk, port in use | One retry, then triage; machine-level faults notify | ◐ |
@@ -302,7 +324,7 @@ Feishu DM to the user (`lead_dm.py --to me`), once per situation.
 |---|---|---|---|
 | 40 | CI green and a passing decision | `bot-review --merge` (§10) | ✓ |
 | 41 | CI red because of the PR | Repair (§8) | ✓ |
-| 42 | CI red or stuck pending because of infrastructure (runner down, flaky job) | Re-fire once by closing and reopening the PR; still stuck after a while, notify | ✓ |
+| 42 | CI red or stuck pending because of infrastructure (runner down, Docker subnet exhaustion, flaky job) | Infra failures auto-rerun via Gitea Actions up to `max_infra_reruns` without spawning AI repair (for both PRs and `main`); stuck pending re-fires once by closing and reopening the PR; still stuck after a while, notify | ✓ |
 | 43 | The merge is refused: conflict, stale approval, other protection | Conflict → repair; stale approval → the bot approves the new head; anything else → notify | ◐ |
 | 44 | The merge outcome is unknown | Re-read Gitea before any retry (§14) | ✓ |
 | 45 | A PR depends on another open PR | No stacking in phase 1: it starts after its predecessor merges (plan D4) | ✓ |

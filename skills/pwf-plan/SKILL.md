@@ -24,7 +24,7 @@ A PR is one outcome a reviewer can verify alone: describable in one sentence wit
 - Independent areas in parallel: no `after`, different `group`, disjoint `files`. Put the riskiest unknown early, so a failure shows while little depends on it.
 - `after` only for a real dependency: B cannot compile, test or behave without A's merged code. Preference is not a dependency. Nothing stacks, so every `after` costs a full implement, review and merge cycle: keep the graph wide and shallow. If B needs only A's interface, make the interface a small first PR.
 - Separate before serialising. Shape PRs to own disjoint files. `files` lists the directories or files a PR will touch, and overlapping PRs never run together. `group` (name the area) covers what `files` cannot show: a lockfile, a generated file, a route registry or index file, an i18n catalogue, semantic coupling. PRs that must touch such a file share a group, or the file gets its own early PR.
-- Plan order is start priority. `parallel` counts implementers and reviewers together: usually 2 to 4, never above the number of independent ready PRs, 1 for a serial chain.
+- Plan order is start priority. `parallel` counts implementers and reviewers together and is the user's setting: keep the value of the published plan (5 since user 2026-11-25); a new chain starts at 3.
 - Leave `cli` and `model` empty unless a PR is unusually hard or the root names a CLI.
 - `notes` is the worker's brief: the shape, the files to read first, what neighbouring PRs own (out of scope), the memory lessons that apply, and how the acceptance is checked.
 
@@ -33,7 +33,7 @@ A PR is one outcome a reviewer can verify alone: describable in one sentence wit
 You have full authority over `pwf/managed` Issues: split, merge, close, rewrite, narrow. Each change gets a Chinese comment saying what changed and why. New Issues (child-new) carry a goal and an observable acceptance. Keep Issue dependencies ("blocked by") in step with `after`, through api.
 
 - Acceptance nobody can verify now moves to its own Issue and the original is narrowed. If it needs credentials, an account, hardware or a person's action, give that new Issue attention and let the rest proceed.
-- Goal or path? Ask whether another answer would change what the user gets, or only how we build it. A path (module, library, order, split) you decide: write the choice and the reason on the Issue and in `notes`. A goal (what to build, a scope the root contradicts, a contract or cross-repository change, a Spec tag, credentials) is attention on the affected Issue only, with the question, the options and your recommendation. It stalls only that Issue's PRs, so plan the rest. Never block on the human for a reversible choice.
+- Decide every choice yourself; never ask the user to choose (user 2026-11-25). Path (module, library, order, split) or goal (what to build, a scope the root contradicts, which material ships): take your first, most recommended option, write on the Issue the decision, the reason and the options you did not take, and put it in `notes`. When the recommended option needs what this chain cannot do (a cross-repository contract change, a Spec tag), take the best option inside this repository. Attention is only for work no option avoids: credentials, an account, hardware or a person's action. It stalls only that Issue's PRs, so plan the rest.
 
 ## 4. Re-plan (`issues-changed`)
 

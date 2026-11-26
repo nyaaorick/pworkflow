@@ -219,3 +219,26 @@ class Forge:
 
     def combined_status(self, repo: str, sha: str) -> Dict[str, Any]:
         return self.request("GET", f"/repos/{repo}/commits/{sha}/status")
+
+    def run_jobs(self, repo: str, run_id: int) -> List[Dict[str, Any]]:
+        """Jobs (with their steps) belonging to an Actions workflow run."""
+        res = self.request("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs")
+        if isinstance(res, list):
+            return res
+        return list((res or {}).get("jobs") or [])
+
+    def rerun_run(self, repo: str, run_id: int) -> Any:
+        """Ask Gitea Actions to rerun workflow run `run_id`."""
+        return self.request("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun")
+
+    def job_log(self, repo: str, job_id: int) -> str:
+        """The plain-text log of an Actions job (the id in a status target_url `.../actions/runs/R/jobs/J`)."""
+        path = f"/repos/{repo}/actions/jobs/{job_id}/logs"
+        status, raw = self._transport("GET", self.api + path, {"Authorization": "token " + self._token}, None,
+                                      self.timeout)
+        text = raw.decode("utf-8", "replace") if raw else ""
+        if self._token:
+            text = text.replace(self._token, "***")
+        if status >= 300:
+            raise ForgeError(status, text[:500], f"GET {path}")
+        return text
