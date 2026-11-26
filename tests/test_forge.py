@@ -133,6 +133,31 @@ class PagingTest(unittest.TestCase):
         with self.assertRaises(ForgeError):
             self.f.get_all("/x")
 
+    def test_unpaginated_endpoint_returning_more_than_limit_stops_on_page_1(self) -> None:
+        items = [{"id": i} for i in range(1, 5)]
+        self.t.on("GET", "/c", items, query={"page": 1, "limit": 2})
+        self.assertEqual(self.f.get_all("/c", limit=2), items)
+        self.assertEqual(len(self.t.calls), 1)
+
+    def test_unpaginated_endpoint_repeating_exact_limit_stops_without_duplicates(self) -> None:
+        items = [{"id": 1}, {"id": 2}]
+        self.t.on("GET", "/c", items, query={"page": 1, "limit": 2})
+        self.t.on("GET", "/c", items, query={"page": 2, "limit": 2})
+        self.assertEqual(self.f.get_all("/c", limit=2), items)
+        self.assertEqual(len(self.t.calls), 2)
+
+    def test_unpaginated_endpoint_growth_between_page_1_and_page_2_merges_without_duplicates(self) -> None:
+        self.t.on("GET", "/c", [{"id": 1}, {"id": 2}], query={"page": 1, "limit": 2})
+        self.t.on("GET", "/c", [{"id": 1}, {"id": 2}, {"id": 3}], query={"page": 2, "limit": 2})
+        self.assertEqual(self.f.get_all("/c", limit=2), [{"id": 1}, {"id": 2}, {"id": 3}])
+        self.assertEqual(len(self.t.calls), 2)
+
+    def test_unpaginated_endpoint_edited_or_shrunk_page_2_with_seen_ids_stops_without_duplicates(self) -> None:
+        self.t.on("GET", "/c", [{"id": 1, "body": "a"}, {"id": 2, "body": "b"}], query={"page": 1, "limit": 2})
+        self.t.on("GET", "/c", [{"id": 1, "body": "a2"}], query={"page": 2, "limit": 2})
+        self.assertEqual(self.f.get_all("/c", limit=2), [{"id": 1, "body": "a"}, {"id": 2, "body": "b"}])
+        self.assertEqual(len(self.t.calls), 2)
+
 
 class HelperTest(unittest.TestCase):
     def setUp(self) -> None:

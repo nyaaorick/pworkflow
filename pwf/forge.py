@@ -10,7 +10,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .model import LABEL_COLORS
 
@@ -91,15 +91,34 @@ class Forge:
 
     def get_all(self, path: str, params: Optional[Dict[str, Any]] = None, limit: int = 50) -> List[Any]:
         out: List[Any] = []
+        prev: Optional[List[Any]] = None
+        seen_ids: Set[Any] = set()
         for page in range(1, _MAX_PAGES + 1):
             chunk = self.request("GET", path, params=dict(params or {}, page=page, limit=limit))
             if chunk is None:
                 chunk = []
             if not isinstance(chunk, list):
                 raise ForgeError(200, repr(chunk), f"GET {path}: expected a list")
+            # Gitea endpoints such as /issues/{index}/comments ignore page & limit and return every item each time.
+            if len(chunk) > limit:
+                if not out:
+                    return chunk
+                if seen_ids and all(isinstance(x, dict) and "id" in x for x in chunk):
+                    out.extend(x for x in chunk if x["id"] not in seen_ids)
+                    return out
+                return chunk
+            if prev is not None:
+                if chunk == prev:
+                    return out
+                if chunk and seen_ids and all(isinstance(x, dict) and "id" in x and x["id"] in seen_ids for x in chunk):
+                    return out
             out.extend(chunk)
+            for x in chunk:
+                if isinstance(x, dict) and "id" in x:
+                    seen_ids.add(x["id"])
             if len(chunk) < limit:
                 return out
+            prev = chunk
         raise ForgeError(0, "too many pages", f"GET {path}")
 
     # -- server and repository -------------------------------------------------------------------------------------
