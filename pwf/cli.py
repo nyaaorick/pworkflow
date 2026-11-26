@@ -73,7 +73,7 @@ def parser() -> argparse.ArgumentParser:
     new.add_argument("--title", required=True)
     new.add_argument("--body-file", required=True)
     sub.add_parser("child-add", help="take an existing Issue into the chain").add_argument("number", type=int)
-    att = sub.add_parser("attention", help="ask the user (label + Feishu DM)")
+    att = sub.add_parser("attention", help="ask the user (Gitea label + local alert log)")
     att.add_argument("number", type=int)
     att.add_argument("--text", required=True)
     sub.add_parser("memory-add", help="add one lesson").add_argument("--text", required=True)

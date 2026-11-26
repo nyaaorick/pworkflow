@@ -65,7 +65,7 @@ native "blocked by"; cross-repository dependencies are not used in phase 1 (§18
 | Take-over | The manager adds `pwf/managed`, assigns the Issue to the account pworkflow uses and comments 「由 pwf 接管」 with the root link. Removing the label hands the Issue back and stops its sessions. pworkflow acts only on `pwf/managed` Issues of its own chain. |
 | Skip | The user adds `pwf/skip` to a child. |
 | Memory | One Spec Issue labelled `pwf/memory` holds the lessons (§13). |
-| Needs the user | Only work no option avoids: credentials, an account, hardware or a person's action. pworkflow adds `pwf/attention` and sends a Feishu DM to the user (`lead_dm.py --to me`). Choices are never put to the user: the manager takes its most recommended option and records it (user 2026-11-25). Multi-platform verification is ignored for non-host platforms: verify and accept only on the current host platform, never raise `pwf/attention` for other platforms (user 2026-11-26). |
+| Needs the user | Only work no option avoids: credentials, an account, hardware or a person's action. pworkflow adds `pwf/attention` and records a local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.py` completely dropped 2026-11-26). Choices are never put to the user: the manager takes its most recommended option and records it (user 2026-11-25). Multi-platform verification is ignored for non-host platforms: verify and accept only on the current host platform, never raise `pwf/attention` for other platforms (user 2026-11-26). |
 
 Labels `pwf/chain`, `pwf/go`, `pwf/pause`, `pwf/managed`, `pwf/skip`, `pwf/attention` and `pwf/memory`. No status labels: implementation, review and merge state are read from the PR and CI. The instance creates
 missing labels on its first start (§18). The chain's children are the root's native dependencies (plan D5).
@@ -278,7 +278,7 @@ dependencies to native ones and takes over the Issues. The leftover v1 worktree
 ## 17. Situations
 
 ✓ decided in this design or by the user (the eight open cases accepted as proposed, 2026-11-24) · ◐ default, stands unless the user objects. "Notify" means one
-Feishu DM to the user (`lead_dm.py --to me`), once per situation.
+deduplicated local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.py` completely dropped 2026-11-26), once per situation.
 
 ### Inputs from the user and Gitea
 

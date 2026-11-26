@@ -31,7 +31,7 @@ VERDICTS = ("PASS", "CONDITIONAL", "FAIL")
 #   refire_ci     {"sha": head}                        close and reopen the PR once so CI runs again
 #   handback      {"issues": [numbers], "why": text}   remove pwf/managed, stop work on that PR
 #   attention     {"issue": number, "text": text}      add pwf/attention and notify the user
-#   notify        {"key": dedupe key, "text": text}    one Feishu DM to the user per key
+#   notify        {"key": dedupe key, "text": text}    one local alert log entry per key
 ACTION_KINDS = ("stop_all", "stop", "manager", "start_impl", "push_open_pr", "review", "repair", "merge",
                 "close_issues", "refire_ci", "handback", "attention", "notify")
 

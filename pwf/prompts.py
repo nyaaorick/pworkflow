@@ -98,8 +98,8 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
     rules = (f"# Rules\n"
              f"- Work only in {wt} (and the sub-worktrees below), on `{branch}`. Commit by path: `git add <path>`, "
              "then `git commit`. Never `git add -A`, `git add .` or `git commit -a`.\n"
-             "- Never push, never open a PR, never write to Gitea or Feishu (no API calls, no `gitea.py`, `lark-cli` "
-             "or `lead_dm.py`). pworkflow pushes your commits and opens the PR.\n"
+             "- Never push, never open a PR, never write to Gitea (no API calls, no `gitea.py`). "
+             "pworkflow pushes your commits and opens the PR.\n"
              f"- Never force and never rewrite history (no rebase, `--amend`, or reset past existing commits). Never "
              f"touch other branches or any checkout outside {wt}.\n"
              "- A contract change or a cross-repository change (REST, WebSocket, parameters, artifact layout, anything "
@@ -197,7 +197,7 @@ def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, condition
            "platform live-verification requirements and never fail or mark unverified solely because other platforms "
            "cannot be tested on this machine.\n"
            "- You are read-only on the code. Never modify files (checks may leave untracked build output; leave "
-           "it), never commit or push, never write to Gitea or Feishu.")
+           "it), never commit or push, never write to Gitea.")
     out = (f"# Output\n1. Write {report_path}: one JSON object with exactly four fields and no others.\n"
            "   - `versions`: the reviewed versions above, unchanged.\n"
            "   - `acceptance`: `met`, `unmet` or `unverified`. A missed acceptance criterion is `unmet`. A "

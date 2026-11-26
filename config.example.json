@@ -4,7 +4,6 @@
   "operator": "shijunyao",
   "workspace": "/Users/nyaaorick/Developer/project",
   "gitea_py": "/Users/nyaaorick/Developer/project/.claude/skills/pr-inbox/gitea.py",
-  "lead_dm": "/Users/nyaaorick/Developer/project/.claude/skills/pr-inbox/lead_dm.py",
   "spec_repo": "Calculation-Studio/Spec",
   "memory_repo": "Calculation-Studio/Spec",
   "tick_seconds": 60,

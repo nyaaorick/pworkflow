@@ -91,8 +91,10 @@ class SharedWorkerRulesTest(Base):
     def test_forbidden_actions(self):
         for name, text in self.prompts().items():
             with self.subTest(name):
-                self.assertAll(text, "git add -A", "Never push", "Feishu", "Gitea", "force", "rewrite history",
+                self.assertAll(text, "git add -A", "Never push", "Gitea", "force", "rewrite history",
                                "other branches")
+                self.assertNotIn("Feishu", text)
+                self.assertNotIn("lead_dm", text)
 
     def test_out_of_scope_contract_changes_go_to_question_md(self):
         for name, text in self.prompts().items():
@@ -232,7 +234,9 @@ class ReviewerTest(Base):
 
     def test_independent_and_forbidden_actions(self):
         self.assertAll(self.text, "independent reviewer", "did not implement", "Never modify files", "commit",
-                       "push", "Gitea", "Feishu")
+                       "push", "Gitea")
+        self.assertNotIn("Feishu", self.text)
+        self.assertNotIn("lead_dm", self.text)
 
     def test_report_schema_contract(self):
         self.assertAll(self.text, "exactly four fields", "versions", "acceptance", "blockers", "evidence",

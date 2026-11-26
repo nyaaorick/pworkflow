@@ -1,17 +1,21 @@
-"""One Feishu DM to the user per situation key, through the workspace's lead_dm.py (design §17 "Notify")."""
+"""One local alert log entry per situation key in notified.json (Feishu / lead_dm.py dropped 2026-11-26)."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import subprocess
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 
 class Notifier:
-    def __init__(self, cfg: dict, rundir: Path, shadow: bool = False, run: Callable = subprocess.run):
-        self.cfg, self.rundir, self.shadow, self.run = cfg, Path(rundir), shadow, run
+    def __init__(
+        self,
+        cfg: dict,
+        rundir: Path,
+        shadow: bool = False,
+        sink: Optional[Callable[[str, str], None]] = None,
+    ):
+        self.cfg, self.rundir, self.shadow, self.sink = cfg, Path(rundir), shadow, sink
         self.path = self.rundir / "notified.json"
 
     def _sent(self) -> dict:
@@ -21,23 +25,16 @@ class Notifier:
             return {}
 
     def send(self, key: str, text: str) -> bool:
-        """Send once per key; True when sent now or earlier."""
+        """Record once per key in notified.json and stdout; never calls Feishu or external tools."""
         sent = self._sent()
         if key in sent:
             return True
         if self.shadow:
             print(f"[shadow] notify {key}: {text}")
         else:
-            idem = "pwf-" + hashlib.sha256(key.encode()).hexdigest()[:40]
-            cmd = ["python3", "-I", self.cfg["lead_dm"], "--to", "me", "--key", idem, "--text", f"[pwf] {text}"]
-            try:
-                res = self.run(cmd, cwd=self.cfg["workspace"], capture_output=True, text=True, timeout=120)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"notify {key} failed: {exc}")
-                return False
-            if res.returncode != 0:
-                print(f"notify {key} failed: {(res.stderr or res.stdout)[-300:]}")
-                return False
+            print(f"[notify] {key}: {text}")
+            if self.sink is not None:
+                self.sink(key, text)
         sent[key] = text
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(sent, ensure_ascii=False, indent=1))

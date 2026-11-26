@@ -279,7 +279,7 @@ def doctor(ctx: Ctx, live: bool = False) -> int:
         return who
 
     check("token user", token_user)
-    for key in ("gitea_py", "lead_dm", "workspace", "secrets_file"):
+    for key in ("gitea_py", "workspace", "secrets_file"):
         check(key, lambda key=key: str(Path(ctx.cfg[key]).resolve(strict=True)))
     for name, spec in ctx.cfg["clis"].items():
         check(f"cli {name}", lambda spec=spec: shutil.which(spec["argv"][0]) or _missing(spec["argv"][0]))

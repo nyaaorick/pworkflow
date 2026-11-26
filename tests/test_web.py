@@ -82,7 +82,7 @@ class PanelCase(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
         self.forge, self.now = FakeForge(), [1_800_000_000.0]
         cfg = {"operator": OP, "clis": {"fake": {"argv": ["true"]}}, "roles": {"implementer": [{"cli": "fake"}]},
-               "workspace": str(self.tmp), "lead_dm": "x"}
+               "workspace": str(self.tmp)}
         self.work = WorkSpy(self.tmp / "work", "file:///none")
         self.ctx = ops.Ctx(cfg, self.tmp / "config.json", self.forge, self.work, f"{REPO}#{ROOT}", home=self.tmp)
         run = self.ctx.rundir

@@ -497,7 +497,7 @@ class TestMainRedLifecycleAndRerun(unittest.TestCase):
                 main_state["ci"] = "pending"
 
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         work = SimpleNamespace(
             worktree_path=lambda r, b: tmp / "no-wt",
             spec_main=lambda r: "s" * 40,
@@ -511,7 +511,7 @@ class TestMainRedLifecycleAndRerun(unittest.TestCase):
             close_issue=lambda *a: None,
         )
         dms = []
-        notifier = Notifier(cfg, ctx.rundir, run=lambda cmd, **kw: (dms.append(cmd[-1]), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+        notifier = Notifier(cfg, ctx.rundir, sink=lambda _k, text: dms.append(text))
         loop = Loop(ctx, priv=priv, notifier=notifier, disk_free=lambda _p: 50 * (1024 ** 3))
         # Seed an old SHA in main-reruns.json to verify pruning
         (ctx.rundir / "main-reruns.json").write_text(json.dumps({"old_sha": 2}))
@@ -549,7 +549,7 @@ class TestMainRedLifecycleAndRerun(unittest.TestCase):
             rerun_run=do_rerun,
         )
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {},
+               "gitea_py": "x", "clis": {}, "roles": {},
                "policy": {"max_infra_reruns": 2, "infra_rerun_cooldown_seconds": 300.0}}
         ctx = ops.Ctx(cfg, tmp / "config.json", forge, Work(tmp / "w", "file:///none"), "O/R#1", home=tmp)
         loop = Loop(ctx, clock=lambda: now[0], disk_free=lambda _p: 50 * (1024 ** 3))
@@ -624,7 +624,7 @@ class TestPlanPutBasis(unittest.TestCase):
             def running(self): return {}
 
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         forge = SimpleNamespace(search_issues=lambda *a, **kw: [{"number": 9, "state": "open"}],
                                 comments=lambda *a, **kw: [])
         ctx = ops.Ctx(cfg, tmp / "config.json", forge, Work(tmp / "w", "file:///none"), "O/R#1", home=tmp)
@@ -728,7 +728,7 @@ class TestPlanPutBasis(unittest.TestCase):
             child_state["state"] = "closed"
 
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         work = SimpleNamespace(worktree_path=lambda r, b: tmp / "no-wt",
                                spec_main=lambda r: "s" * 40, spec_tree=lambda r, s: tmp)
         ctx = ops.Ctx(cfg, tmp / "config.json", CloseThenManagerForge(), work, "O/R#1", home=tmp)
@@ -780,7 +780,7 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         ctx = ops.Ctx(cfg, tmp / "config.json", SimpleNamespace(), Work(tmp / "w", "file:///none"), "O/R#1", home=tmp)
         loop = Loop(ctx)
 
@@ -839,7 +839,7 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
                                                           "updated_at": "2026-11-26T00:00:00Z"}]}
 
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}, "policy": {"min_free_gb": 5.0}}
+               "gitea_py": "x", "clis": {}, "roles": {}, "policy": {"min_free_gb": 5.0}}
         work = SimpleNamespace(
             worktree_path=lambda r, b: tmp / "no-wt",
             spec_main=lambda r: "s" * 40,
@@ -853,7 +853,7 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
             close_issue=lambda *a: None,
         )
         dms = []
-        notifier = Notifier(cfg, ctx.rundir, run=lambda cmd, **kw: (dms.append(cmd[-1]), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+        notifier = Notifier(cfg, ctx.rundir, sink=lambda _k, text: dms.append(text))
         # Simulate low disk episode 1 at t=1000, deduplicated at t=1060, recovery at t=1120, episode 2 at t=2000
         now = [1000.0]
         free_bytes = [2 * (1024 ** 3)]
@@ -928,7 +928,7 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
         self.assertFalse(work.dirty(wt))
 
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         forge = SimpleNamespace(default_branch=lambda r: "main")
         ctx = ops.Ctx(cfg, tmp / "config.json", forge, work, "O/R#1", home=tmp)
         loop = Loop(ctx)
@@ -1009,7 +1009,7 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         now = [5000.0]
         cfg = {"operator": OP, "spec_repo": "O/Spec", "memory_repo": "O/R", "workspace": str(tmp),
-               "gitea_py": "x", "lead_dm": "x", "clis": {}, "roles": {}}
+               "gitea_py": "x", "clis": {}, "roles": {}}
         work = SimpleNamespace(worktree_path=lambda r, b: tmp / "no-wt")
         ctx = ops.Ctx(cfg, tmp / "config.json", SimpleNamespace(), work, "O/R#1", home=tmp)
         loop = Loop(ctx, clock=lambda: now[0])
@@ -1019,6 +1019,63 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
         now[0] = 6500.0  # 2000s later (>= 1800s)
         lf2 = loop.local_facts(s)
         self.assertEqual(lf2.merge_held, set())
+
+
+class TestLocalOnlyNotifierAndDoctor(unittest.TestCase):
+    def test_notifier_local_only_no_feishu_or_subprocess(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        seen = []
+        n = Notifier({}, tmp, sink=lambda k, text: seen.append((k, text)))
+        out = io.StringIO()
+        with mock.patch("subprocess.run", side_effect=AssertionError("must never spawn subprocess")):
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(n.send("k1", "first alert"))
+                self.assertTrue(n.send("k1", "duplicate ignored"))
+                self.assertTrue(n.send("k2", "second alert"))
+        self.assertEqual(seen, [("k1", "first alert"), ("k2", "second alert")])
+        self.assertIn("[notify] k1: first alert", out.getvalue())
+        self.assertNotIn("duplicate ignored", out.getvalue())
+        saved = json.loads((tmp / "notified.json").read_text())
+        self.assertEqual(saved, {"k1": "first alert", "k2": "second alert"})
+
+        shadow_seen = []
+        s = Notifier({}, tmp, shadow=True, sink=lambda k, text: shadow_seen.append((k, text)))
+        shadow_out = io.StringIO()
+        with contextlib.redirect_stdout(shadow_out):
+            self.assertTrue(s.send("k3", "shadow alert"))
+        self.assertEqual(shadow_seen, [])
+        self.assertIn("[shadow] notify k3: shadow alert", shadow_out.getvalue())
+
+    def test_doctor_passes_without_lead_dm(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        gitea_py = tmp / "gitea.py"
+        secrets = tmp / "secrets.json"
+        gitea_py.write_text("#!/usr/bin/env python3\n")
+        secrets.write_text("{}\n")
+        cfg = {
+            "operator": OP,
+            "spec_repo": "O/Spec",
+            "memory_repo": "O/R",
+            "workspace": str(tmp),
+            "gitea_py": str(gitea_py),
+            "secrets_file": str(secrets),
+            "clis": {"true_cli": {"argv": ["true"]}},
+            "roles": {},
+        }
+        self.assertNotIn("lead_dm", cfg)
+        forge = SimpleNamespace(
+            version=lambda: "1.27.3",
+            me=lambda: OP,
+            search_issues=lambda repo, labels: [{"number": 9, "state": "open"}],
+        )
+        ctx = ops.Ctx(cfg, tmp / "config.json", forge, Work(tmp / "w", "file:///none"), "", home=tmp)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = ops.doctor(ctx)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertNotIn("lead_dm", buf.getvalue())
 
 
 if __name__ == "__main__":

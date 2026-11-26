@@ -210,7 +210,6 @@ class TestInflightAndTwoChainCoordination(unittest.TestCase):
             "memory_repo": REPO,
             "workspace": str(self.tmp),
             "gitea_py": "x",
-            "lead_dm": "x",
             "clis": {"fake": {"argv": ["true"]}},
             "roles": {r: [{"cli": "fake"}] for r in ("manager", "implementer", "reviewer")},
         }
@@ -235,7 +234,7 @@ class TestInflightAndTwoChainCoordination(unittest.TestCase):
         )
         ctx = ops.Ctx(self.cfg, self.tmp / "config.json", self.forge, w, chain_ref, home=self.tmp)
         sessions = FakeSessions()
-        notifier = Notifier(self.cfg, ctx.rundir, run=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""))
+        notifier = Notifier(self.cfg, ctx.rundir)
         p = priv or SimpleNamespace(
             merge=lambda repo, num, sha, cf="": (True, "merged"),
             close_issue=lambda *a: None,

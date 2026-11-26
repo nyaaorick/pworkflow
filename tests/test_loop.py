@@ -192,7 +192,7 @@ class ChainEndToEnd(unittest.TestCase):
         cli.chmod(0o755)
         self.forge = FakeForge(remotes)
         cfg = {"operator": OP, "spec_repo": "Calc/Spec", "memory_repo": REPO, "workspace": str(self.tmp),
-               "gitea_py": "x", "lead_dm": "x", "tick_seconds": 1,
+               "gitea_py": "x", "tick_seconds": 1,
                "clis": {"fake": {"argv": [str(cli), "{model}"], "limit": "LIMIT-HIT"}},
                "roles": {r: [{"cli": "fake", "model": "m"}] for r in ("manager", "implementer", "reviewer")},
                "timeouts": {"manager": 60, "implementer": 60, "reviewer": 60}}
@@ -205,9 +205,8 @@ class ChainEndToEnd(unittest.TestCase):
         self.dms = []
         merge_run = lambda cmd, **kw: (self.forge.merge(int(cmd[cmd.index("bot-review") + 2])),
                                        SimpleNamespace(returncode=0, stdout="merged", stderr=""))[1]
-        dm_run = lambda cmd, **kw: (self.dms.append(cmd[-1]), SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
         self.loop = Loop(self.ctx, priv=Privileged(self.forge, cfg, self.ctx.rundir, run=merge_run),
-                         notifier=Notifier(cfg, self.ctx.rundir, run=dm_run))
+                         notifier=Notifier(cfg, self.ctx.rundir, sink=lambda _k, text: self.dms.append(text)))
 
     def tearDown(self):
         self.loop.sessions.stop_all()
