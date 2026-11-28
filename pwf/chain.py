@@ -13,10 +13,12 @@ from .forge import Forge, repo_of
 from .model import Comment, Issue, Plan, PullRequest, Snapshot
 
 _REF = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)")
+_ACTION_RUN = re.compile(r"/actions/runs/(\d+)(?:/|$)")
+_RELEASE_TAG = re.compile(r"/releases/tag/")
 _RED = ("failure", "error")
 _IGNORED_LABEL = "pwf/attention"
 
-Cache = Dict[Tuple[str, str, int], Tuple[Tuple[str, Any], List[Comment]]]
+Cache = Dict[Tuple[str, str, int], Any]
 
 
 def parse_ref(ref: str) -> Tuple[str, int]:
@@ -80,13 +82,62 @@ def _comments(forge: Forge, cache: Cache, kind: str, repo: str, raw: Dict[str, A
     return list(got)
 
 
-def _ci(forge: Forge, repo: str, sha: str) -> Tuple[str, List[float]]:
+def _is_tag_status(forge: Forge, repo: str, status_item: Dict[str, Any], cache: Cache) -> bool:
+    """True when a commit status comes from a release tag rather than a branch push."""
+    url = str(status_item.get("target_url") or "")
+    if _RELEASE_TAG.search(url):
+        return True
+    m = _ACTION_RUN.search(url)
+    if not m:
+        return False
+    run_id = int(m.group(1))
+    key = ("run_tag", repo, run_id)
+    if key in cache:
+        return bool(cache[key])
+    actions_run = getattr(forge, "actions_run", None)
+    if not callable(actions_run):
+        return False
+    try:
+        run = actions_run(repo, run_id) or {}
+    except Exception:
+        return False
+    path = str(run.get("path") or "")
+    ref = str(run.get("ref") or "")
+    is_tag = "@refs/tags/" in path or ref.startswith("refs/tags/")
+    cache[key] = is_tag
+    return is_tag
+
+
+def _combine_states(statuses: Iterable[Dict[str, Any]]) -> str:
+    states = [str(s.get("status") or "") for s in statuses]
+    if not states:
+        return ""
+    if "failure" in states:
+        return "failure"
+    if "error" in states:
+        return "error"
+    if "pending" in states:
+        return "pending"
+    if "success" in states:
+        return "success"
+    return states[0]
+
+
+def _ci(forge: Forge, repo: str, sha: str, *, ignore_tags: bool = False,
+        cache: Optional[Cache] = None) -> Tuple[str, List[float]]:
     """(combined state, status update times); state is "" when the commit has no status yet."""
     status = (forge.combined_status(repo, sha) if sha else None) or {}
     statuses = status.get("statuses") or []
     if not statuses:
         return "", []
-    return status.get("state") or "", [t for t in (iso_epoch(s.get("updated_at")) for s in statuses) if t]
+    state = status.get("state") or ""
+    if ignore_tags and state not in ("success", ""):
+        seen = {} if cache is None else cache
+        kept = [s for s in statuses if not _is_tag_status(forge, repo, s, seen)]
+        if kept and len(kept) < len(statuses):
+            statuses = kept
+            state = _combine_states(kept)
+    return state, [t for t in (iso_epoch(s.get("updated_at")) for s in statuses) if t]
 
 
 def _pull_request(forge: Forge, cache: Cache, raw: Dict[str, Any], repo: str, branch: str) -> PullRequest:
@@ -143,7 +194,7 @@ def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[floa
             merge_shas.add(raw["merge_commit_sha"])
 
     main_sha = forge.branch_head(repo, default(repo))
-    main_ci = _ci(forge, repo, main_sha)[0]
+    main_ci = _ci(forge, repo, main_sha, ignore_tags=True, cache=cache)[0]
     return Snapshot(root=root, children=children, plan=plan, prs=prs, fingerprint=fingerprint(root, children),
                     main_ci=main_ci, main_red_after_ours=main_ci in _RED and main_sha in merge_shas,
                     operator=operator, now=now, main_sha=main_sha)

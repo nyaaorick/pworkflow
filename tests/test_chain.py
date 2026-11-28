@@ -355,6 +355,62 @@ class MainRedTest(unittest.TestCase):
         add_pr(t, merge_sha="m1")
         self.assertFalse(snap(forge).main_red_after_ours)
 
+    def test_tag_release_and_tag_cd_failures_do_not_turn_green_main_red(self) -> None:
+        main_status = {
+            "state": "failure",
+            "statuses": [
+                {"status": "success", "context": "CI / build (push)",
+                 "target_url": "/O/R/actions/runs/100/jobs/1", "updated_at": UPD},
+                {"status": "failure", "context": "release/mac-dmg",
+                 "target_url": "http://g.test/O/R/releases/tag/v0.1.10-alpha.1", "updated_at": UPD},
+                {"status": "failure", "context": "CD / green (push)",
+                 "target_url": "/O/R/actions/runs/101/jobs/2", "updated_at": UPD},
+            ],
+        }
+        t, forge = world(main_sha="m1", main_status=main_status)
+        add_pr(t, merged=True, state="closed", merge_sha="m1")
+        t.on("GET", "/repos/O/R/actions/runs/100", {"id": 100, "head_branch": "main", "path": "ci.yml@refs/heads/main"})
+        t.on("GET", "/repos/O/R/actions/runs/101", {"id": 101, "head_branch": None, "path": "cd.yml@refs/tags/v0.1.10-alpha.1"})
+        cache: dict = {}
+        s = snap(forge, cache=cache)
+        self.assertEqual(s.main_ci, "success")
+        self.assertFalse(s.main_red_after_ours)
+        # second snapshot reuses cached run_tag lookups
+        s2 = snap(forge, cache=cache)
+        self.assertEqual(s2.main_ci, "success")
+        self.assertEqual(t.count("GET", "/repos/O/R/actions/runs/100"), 1)
+        self.assertEqual(t.count("GET", "/repos/O/R/actions/runs/101"), 1)
+
+    def test_branch_ci_failure_still_turns_main_red_even_with_tag_failure(self) -> None:
+        main_status = {
+            "state": "failure",
+            "statuses": [
+                {"status": "failure", "context": "CI / build (push)",
+                 "target_url": "/O/R/actions/runs/100/jobs/1", "updated_at": UPD},
+                {"status": "failure", "context": "CD / green (push)",
+                 "target_url": "/O/R/actions/runs/101/jobs/2", "updated_at": UPD},
+            ],
+        }
+        t, forge = world(main_sha="m1", main_status=main_status)
+        add_pr(t, merged=True, state="closed", merge_sha="m1")
+        t.on("GET", "/repos/O/R/actions/runs/100", {"id": 100, "head_branch": "main", "path": "ci.yml@refs/heads/main"})
+        t.on("GET", "/repos/O/R/actions/runs/101", {"id": 101, "head_branch": None, "path": "cd.yml@refs/tags/v0.1.10-alpha.1"})
+        s = snap(forge)
+        self.assertEqual(s.main_ci, "failure")
+        self.assertTrue(s.main_red_after_ours)
+
+    def test_only_tag_failures_keeps_combined_state(self) -> None:
+        main_status = {
+            "state": "failure",
+            "statuses": [
+                {"status": "failure", "context": "release/mac-dmg",
+                 "target_url": "http://g.test/O/R/releases/tag/v0.1.10-alpha.1", "updated_at": UPD},
+            ],
+        }
+        s = snap(self.merged_world("m1", main_status))
+        self.assertEqual(s.main_ci, "failure")
+        self.assertTrue(s.main_red_after_ours)
+
 
 if __name__ == "__main__":
     unittest.main()

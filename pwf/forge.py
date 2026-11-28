@@ -239,6 +239,10 @@ class Forge:
     def combined_status(self, repo: str, sha: str) -> Dict[str, Any]:
         return self.request("GET", f"/repos/{repo}/commits/{sha}/status")
 
+    def actions_run(self, repo: str, run_id: int) -> Dict[str, Any]:
+        """Metadata for one Actions workflow run (path, head_branch, event, status, conclusion)."""
+        return self.request("GET", f"/repos/{repo}/actions/runs/{run_id}")
+
     def run_jobs(self, repo: str, run_id: int) -> List[Dict[str, Any]]:
         """Jobs (with their steps) belonging to an Actions workflow run."""
         res = self.request("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs")
