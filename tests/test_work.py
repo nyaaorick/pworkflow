@@ -80,6 +80,45 @@ class GitCase(unittest.TestCase):
         return git("rev-parse", ref, cwd=self.remotes / owner / f"{name}.git")
 
 
+class ProjectReviewSeedTests(GitCase):
+    def test_interrupted_commit_retries_and_parallel_branches_create_the_same_blob(self):
+        self.make_remote(REPO)
+        data = reviewflow.DEFAULT_GATE.read_bytes()
+        self.work.fetch(REPO)
+        checkout = self.work.worktree(REPO, "first")
+        hooks = self.tmp / "hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        git("config", "core.hooksPath", str(hooks), cwd=checkout)
+        intent = self.tmp / "first-intent"
+        with self.assertRaises(WorkError):
+            self.work.seed_project_review(REPO, checkout, "origin/main", data, intent)
+        hook.unlink()
+        self.assertTrue(self.work.seed_project_review(REPO, checkout, "origin/main", data, intent))
+        other = self.work.worktree(REPO, "second")
+        self.assertTrue(self.work.seed_project_review(REPO, other, "origin/main", data, self.tmp / "second-intent"))
+        self.assertEqual(git("rev-parse", "HEAD:docs/review.py", cwd=other),
+                         git("rev-parse", "HEAD:docs/review.py", cwd=checkout))
+
+    def test_untracked_or_staged_author_file_is_preserved(self):
+        self.make_remote(REPO)
+        self.work.fetch(REPO)
+        checkout = self.work.worktree(REPO, "author")
+        head = self.work.head(checkout)
+        gate = checkout / "docs/review.py"
+        gate.parent.mkdir()
+        gate.write_text("author version")
+        for staged in (False, True):
+            if staged:
+                git("add", "docs/review.py", cwd=checkout)
+            with self.assertRaises(ValueError):
+                self.work.seed_project_review(REPO, checkout, "origin/main", b"default", self.tmp / "intent")
+            self.assertEqual(gate.read_text(), "author version")
+            self.assertEqual(self.work.head(checkout), head)
+
+
 class CloneFetchTests(GitCase):
     def test_clone_creates_once_and_reuses(self) -> None:
         self.make_remote(REPO)

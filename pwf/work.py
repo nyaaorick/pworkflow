@@ -26,6 +26,7 @@ import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+PROJECT_GATE = "docs/review.py"
 GIT_TIMEOUT = 900            # seconds; a hung fetch must not block the loop forever
 SPEC_ROOT_FILES = ("AGENTS.md", "CLAUDE.md", "README.md")   # copied beside an in-repository Spec
 
@@ -315,6 +316,50 @@ class Work:
         mine = self._git(["merge-base", base, "HEAD"], path)
         names = self._git(["diff", "--name-only", "-z", mine, "HEAD"], path)
         return [name for name in names.split("\0") if name]
+
+    def project_review_source(self, checkout: Path, base: str) -> Optional[bytes]:
+        entry = self._git(["ls-tree", base, "--", PROJECT_GATE], checkout)
+        if not entry:
+            return None
+        mode, kind, obj = entry.split("\t", 1)[0].split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError(f"{PROJECT_GATE} at {base} must be a regular Python file")
+        return self._cat_blobs(checkout, [obj])[0]
+
+    def seed_project_review(self, repo: str, checkout: Path, base: str, default: bytes, intent: Path) -> bool:
+        """Add the same file to concurrent delivery branches; preserve project and author changes."""
+        with self._repo_lock_for(repo):
+            if self.project_review_source(checkout, base) is not None:
+                return False
+            if self._git(["ls-tree", "HEAD", "--", PROJECT_GATE], checkout):
+                return False
+            target = checkout / PROJECT_GATE
+            if target.parent.is_symlink() or (target.parent.exists() and not target.parent.is_dir()):
+                raise ValueError(f"Cannot add {PROJECT_GATE}: docs is not a regular directory")
+            head = self.head(checkout)
+            resuming = intent.is_file() and intent.read_text() == head
+            index = self._git(["ls-files", "--stage", "--", PROJECT_GATE], checkout)
+            if index:
+                mode, blob, stage = index.split("\t", 1)[0].split()
+                if not (resuming and mode == "100644" and stage == "0" and
+                        self._cat_blobs(checkout, [blob])[0] == default):
+                    raise ValueError(f"Preserve the staged changes to {PROJECT_GATE} before review")
+            if target.exists() or target.is_symlink():
+                if not (resuming and not target.is_symlink() and target.is_file() and target.read_bytes() == default):
+                    raise ValueError(f"Preserve the existing local {PROJECT_GATE} before review")
+            if self._git(["status", "--porcelain", "--untracked-files=no", "--", ".", f":(exclude){PROJECT_GATE}"],
+                         checkout):
+                raise ValueError(f"Preserve the pending worktree changes before adding {PROJECT_GATE}")
+            intent.write_text(head)
+            target.parent.mkdir(exist_ok=True)
+            if not target.exists():
+                with target.open("xb") as out:
+                    out.write(default)
+            self._git(["add", "-f", "--", PROJECT_GATE], checkout)
+            self._git(["-c", "user.name=pworkflow", "-c", "user.email=pworkflow@localhost",
+                       "commit", "--only", "-m", "Add the personal project review gate", "--", PROJECT_GATE], checkout)
+            intent.unlink(missing_ok=True)
+            return True
 
     def push(self, path, branch: str, repo: Optional[str] = None) -> None:
         """Push HEAD to `branch` without forcing (a rejection raises), then refresh `origin/<branch>`."""

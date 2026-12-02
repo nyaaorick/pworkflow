@@ -43,6 +43,16 @@ A repository missing from `repos` gets reviews but no automatic merge. The token
 requests (write) and Commit statuses and Checks (read) on those repositories, Contents (read) on each separate Spec
 repository and Issues (write) on `memory_repo`; the full table is in docs/personal-onboarding.md.
 
+Personal projects keep their review script in `docs/review.py`. When the project lacks it, pworkflow includes a
+standalone default in the next managed delivery. The first review uses the shipped default. Later reviews run the
+project version from the PR base recorded at review start. The same script handles both phases in the project checkout:
+`prepare REQUEST` prints reviewer instructions, and `conclude REQUEST REPORT` validates the report and prints
+`{"verdict":"PASS"}` or `{"verdict":"FAIL"}`. A nonzero exit rejects the input.
+
+The default asks for an English review of the highest-risk changed behavior or interface, and checks that the report
+names a file in the reviewed diff. If acceptance depends on evidence from an unavailable device or platform, the
+reviewer records the missing observation and the runner places the Issue under `pwf/attention`.
+
 The Spec. A chain uses the Spec of its root's repository, and keeps the one it started with even if the
 configuration changes later (its `profile.json` records it).
 

@@ -9,10 +9,14 @@ from typing import Sequence
 PLACEHOLDER = '#!/bin/sh\nexec git diff --check "$BASE_SHA...$HEAD_SHA"\n'
 
 
-def run(directory: Path, checkout: Path, request: dict, unset: Sequence[str]) -> dict:
+def local_environment(unset: Sequence[str]) -> dict:
     excluded = set(unset) | {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
                              "GIT_ASKPASS", "SSH_ASKPASS", "PWF_GITHUB_TOKEN"}
-    env = {k: v for k, v in os.environ.items() if k not in excluded}
+    return {k: v for k, v in os.environ.items() if k not in excluded}
+
+
+def run(directory: Path, checkout: Path, request: dict, unset: Sequence[str]) -> dict:
+    env = local_environment(unset)
     env.update(PWF_REVIEW_DIR=str(directory), BASE_SHA=request["BASE_SHA"], HEAD_SHA=request["HEAD_SHA"],
                GIT_TERMINAL_PROMPT="0")
     result = {"request": request, "results": [], "ok": False}

@@ -308,20 +308,22 @@ def _share(ctx: Dict[str, Any], *, focused: bool = False) -> str:
 
 
 def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: str, conditions_path: str,
-                   *, review_guide: str = "") -> str:
+                   *, review_guide: str = "", project_instructions: str = "") -> str:
     """Independently review one PR against its pinned Spec."""
     _need(ctx, _REVIEWER_KEYS)
     wt, base_sha, head_sha, pr = ctx["worktree"], ctx["base_sha"], ctx["head_sha"], ctx["pr"]
     spec_sha = str(request["SPEC_SHA"])
+    focused = bool(review_guide or project_instructions)
+    language = ("Write the summary, blockers, evidence and conditions in English." if project_instructions else
+                _lang_rule(ctx, "the summary, the blockers, the evidence and the conditions").replace("Gitea", "GitHub"))
     head = ("You are an independent reviewer, not the implementer: you did not implement this change and you do not "
             f"repair it. This is plan PR {pr['id']} (PR #{request['PR']}) of the chain {ctx['chain']}. pworkflow runs "
-            "you unattended. " + _lang_rule(ctx, "the summary, the blockers, the evidence and the conditions")
-            .replace("Gitea", "GitHub"))
+            "you unattended. " + language)
     what = (f"# What you review\nIssues:\n{_issues(ctx, False)}\n"
             f"Acceptance (from the Issues):\n<acceptance>\n{request['ACCEPTANCE']}\n</acceptance>\n"
             f"Worktree: {wt} (the implementer's checkout, read-only for you). Base `{base_sha}`, head `{head_sha}`. "
             f"Spec SHA `{spec_sha}`.")
-    if review_guide:
+    if focused:
         spec = (f"# Spec reference\nConsult the pinned copy at {ctx['spec_tree']} at `{spec_sha}` "
                 "only for the behavior or structure under review.")
         inspect = (f"Start with `git diff --stat {base_sha}...{head_sha}` and inspect the relevant paths. "
@@ -358,12 +360,12 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
               "records truthfully what this PR did (a status, a decision); a change that relaxes a rule this PR "
               "would otherwise break is a blocker." if ctx.get("spec_dir") else ""))
     verdict = ("`PASS` when the focused checks support delivery; `FAIL` for a concrete delivery blocker."
-               if review_guide or repair else "`PASS` when every acceptance criterion in this PR's share is met and nothing "
+               if focused or repair else "`PASS` when every acceptance criterion in this PR's share is met and nothing "
                "blocks delivery; otherwise `FAIL`.")
-    summary = "one or two sentences" if review_guide else "two to five sentences"
+    summary = "one or two sentences" if focused else "two to five sentences"
     conditions = ("an empty JSON list `[]`.\n" if review_guide else
                   "a JSON list of `{\"title\", \"body\"}` objects and no other keys, each a non-blocking follow-up "
-                  "worth its own Issue (`title` at most 100 characters; both in the chain's language). "
+                  "worth its own Issue (`title` at most 100 characters; both in the requested language). "
                   "Only with a PASS; otherwise `[]`.\n")
     out = (f"# Output\n1. Write {report_path}: one JSON object with exactly these fields and no others:\n"
            f"   - `head_sha`: `{head_sha}` (the head you reviewed, unchanged).\n"
@@ -374,10 +376,12 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
            "   - `evidence`: at least one item: what you inspected and ran, with exact references.\n"
            f"2. Write {conditions_path}: {conditions}Then exit.")
     guidance = f"# Local review guide\n{review_guide}" if review_guide else ""
+    if project_instructions:
+        guidance = _join(guidance, "# Project review instructions\n" + project_instructions)
     if repair:
         return _join(head, guidance, what, spec, how, out)
-    lessons = "" if review_guide else _lessons(ctx)
-    return _join(head, guidance, what, _share(ctx, focused=bool(review_guide)), lessons, spec, how, out)
+    lessons = "" if focused else _lessons(ctx)
+    return _join(head, guidance, what, _share(ctx, focused=focused), lessons, spec, how, out)
 
 
 # ---------------------------------------------------------------------------------------------------- manager

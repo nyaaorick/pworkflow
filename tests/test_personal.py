@@ -32,6 +32,11 @@ FAKE_CLI = r"""#!/bin/sh
 cat > /dev/null
 case "$PWF_SESSION" in
   impl:*)
+    if [ -f "$PWF_PRDIR/../../empty-worker" ]; then
+      git -c user.name=t -c user.email=t@example.com commit --allow-empty -qm "no work"
+      echo "no change" > "$PWF_PRDIR/pr.md"
+      exit 0
+    fi
     if [ -n "$PWF_REPAIR_DIR" ] && [ -f "$PWF_PRDIR/../../empty-repair-once" ]; then
       rm "$PWF_PRDIR/../../empty-repair-once"
       git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "empty repair"
@@ -54,6 +59,11 @@ case "$PWF_SESSION" in
 import json, pathlib, subprocess, sys
 d = pathlib.Path(sys.argv[1])
 req = json.loads((d / "request.json").read_text())
+if (d.parents[2] / "missing-report").exists():
+    sys.exit(0)
+if (d.parents[2] / "needs-device").exists():
+    pathlib.Path(req["QUESTION_FILE"]).write_text("Need receiver device observation for acceptance.")
+    sys.exit(0)
 flag = d.parents[2] / "move-head-once"                  # <rundir>/prs/<id>/review-<sha>
 if flag.exists():                                       # a late commit lands after the review looked at the head
     flag.unlink()
@@ -66,7 +76,9 @@ if blockers:
 (d / "report.json").write_text(json.dumps({
     "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "FAIL" if blockers else "PASS",
     "summary": "fake reviewer: review complete.", "blockers": blockers,
-    "evidence": ["reviewed the requested diff"]}))
+    "evidence": ["Checked the changed file " + subprocess.check_output(
+        ["git", "diff", "--name-only", req.get("REPAIR", {}).get("previous_head", req["BASE_SHA"]), req["HEAD_SHA"]],
+        text=True).strip().splitlines()[-1]]}))
 (d / "conditions.json").write_text("[]")
 PY
     ;;
@@ -219,7 +231,98 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertTrue(all(json.loads(v.read_text())["ok"] for v in verify))
         main_log = git("--git-dir", str(self.remotes / f"{REPO}.git"), "log", "--format=%s", "main")
         self.assertEqual(main_log.splitlines()[:3], ["实现 impl:P2", "实现 impl:P1", "seed"])   # one commit per PR
+        bare = str(self.remotes / f"{REPO}.git")
+        self.assertEqual(git("--git-dir", bare, "show", "main:docs/review.py"),
+                         reviewflow.DEFAULT_GATE.read_text().strip())
+        first, second = (self.gh.pull(REPO, n) for n, _ in merges)
+        self.assertEqual(git("--git-dir", bare, "rev-parse", first["head"]["sha"] + ":docs/review.py"),
+                         git("--git-dir", bare, "rev-parse", second["head"]["sha"] + ":docs/review.py"))
+        for prompt in (self.ctx.rundir / "sessions").glob("review_*.prompt"):
+            text = prompt.read_text()
+            self.assertIn("one or two highest-risk", text)
+            self.assertIn("question.md", text)
+            self.assertNotIn("<plan>", text)
+            self.assertNotIn("<memory>", text)
         self.assertEqual(self.notes, [])
+
+    def test_scaffold_does_not_turn_an_empty_worker_delivery_into_a_pr(self) -> None:
+        (self.ctx.rundir / "empty-worker").touch()
+        actions = self.run_chain(ticks=6)
+        self.assertNotIn(("push_open_pr", "P1"), actions)
+        self.assertIsNone(self.head(REPO, "feat/one"))
+        path = self.ctx.work.worktree_path(REPO, "feat/one")
+        self.assertFalse((path / "docs/review.py").exists())
+
+    def test_custom_review_script_is_pinned_through_conclusion(self) -> None:
+        src = self.tmp / "seed" / REPO
+        remote = str(self.remotes / f"{REPO}.git")
+        gate = src / "docs/review.py"
+        gate.parent.mkdir()
+        gate.write_text("from pathlib import Path\nimport sys\n"
+                        "with Path(sys.argv[2]).with_name('calls').open('a') as log: print(sys.argv[1], file=log)\n"
+                        "print('Inspect the startup callback.' if sys.argv[1] == 'prepare' else '{\"verdict\":\"PASS\"}')\n")
+        (gate.parent / "README.md").write_text("Project review standards.")
+        git("add", "docs/README.md", cwd=src)
+        personal = self.cfg["profiles"]["personal"]
+        del personal["spec_repo"]
+        personal.update(spec_dir="docs", memory_repo=SPEC)
+        self.start()
+        def commit_gate(message):
+            git("add", "docs/review.py", cwd=src)
+            git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", message, cwd=src)
+        commit_gate("original project gate")
+        gate_base = git("rev-parse", "HEAD", cwd=src)
+        git("push", "-q", remote, "main", cwd=src)
+        git("switch", "-qc", "feat/one", cwd=src)
+        gate.write_text("raise RuntimeError('candidate gate executed')\n")
+        commit_gate("propose project gate update")
+        candidate = git("rev-parse", "HEAD", cwd=src)
+        git("push", "-q", remote, "feat/one", cwd=src)
+        self.gh.create_pr(REPO, "feat/one", "main", "Existing PR", "")
+        self.run_chain(until=lambda _: "review:P1" in self.loop.sessions.running())
+        git("switch", "-q", "main", cwd=src)
+        gate.write_text("raise RuntimeError('later base gate executed')\n")
+        commit_gate("update gate after prepare")
+        git("push", "-q", remote, "main", cwd=src)
+        self.settle()
+        self.loop.tick()
+        d = self.loop.review_dir("P1", candidate, 1)
+        self.assertEqual((d / "calls").read_text().splitlines(), ["prepare", "conclude"])
+        self.assertEqual(json.loads((d / "request.json").read_text())["BASE_SHA"], gate_base)
+        self.assertEqual(self.reviews("feat/one")[0]["verdict"], "PASS")
+        self.assertEqual(self.head(REPO, "feat/one"), candidate)
+        prompt, = (self.ctx.rundir / "sessions").glob("review_P1-*.prompt")
+        self.assertIn("Inspect the startup callback.", prompt.read_text())
+
+    def test_generated_gate_rejects_generic_evidence_before_publishing(self) -> None:
+        self.run_chain(until=lambda _: "review:P1" in self.loop.sessions.running())
+        self.settle()
+        d, = self.ctx.rundir.glob("prs/P1/review-*")
+        report = d / "report.json"
+        data = json.loads(report.read_text())
+        data["evidence"] = ["looks good"]
+        report.write_text(json.dumps(data))
+        self.loop.tick()
+        self.assertTrue(list(d.glob("report.invalid.*.json")))
+        self.assertEqual(self.reviews("feat/one"), [])
+        self.assertEqual(self.merges(), [])
+
+    def test_empty_reviewer_output_uses_existing_failure_limit(self) -> None:
+        (self.ctx.rundir / "missing-report").touch()
+        seen = self.run_chain(until=lambda _: self.loop.local_fails("P1", "reviewer", 1) >= 2)
+        self.assertEqual(seen.count(("review", "P1")), 2)
+        self.assertEqual(self.reviews("feat/one"), [])
+        self.assertEqual(self.merges(), [])
+
+    def test_missing_device_evidence_holds_the_issue_without_another_review(self) -> None:
+        (self.ctx.rundir / "needs-device").touch()
+        seen = self.run_chain(until=lambda _: bool(self.notes))
+        self.assertIn("receiver device observation", self.notes[0])
+        self.assertIn("pwf/attention", ops.label_names(self.gh.issue(REPO, self.a)))
+        seen += self.run_chain(ticks=3)
+        self.assertEqual(seen.count(("review", "P1")), 1)
+        self.assertNotIn(("repair", "P1"), seen)
+        self.assertEqual(self.merges(), [])
 
     def test_the_reviewer_reloads_the_local_guide_without_the_full_plan(self) -> None:
         guide = self.tmp / "docs" / "REVIEW.md"
@@ -297,7 +400,7 @@ class PersonalEndToEnd(unittest.TestCase):
                              ["README.md", "spec/rules.md"])                          # no code, no work files
         (prompt,) = self.ctx.rundir.rglob("review_P1-*.prompt")                 # session key review:P1
         text = prompt.read_text()
-        self.assertIn(str(p1_copy / "spec" / "rules.md"), text)
+        self.assertIn(str(p1_copy), text)
         self.assertIn("never against the PR's own `spec/`", text)
         binding = json.loads((self.ctx.rundir / "profile.json").read_text())
         self.assertEqual((binding["spec_repo"], binding["spec_dir"]), (REPO, "spec"))
@@ -412,7 +515,7 @@ class PersonalEndToEnd(unittest.TestCase):
         git("push", "-q", str(self.remotes / f"{REPO}.git"), "feat/one", cwd=source)
         self.gh.create_pr(REPO, "feat/one", "main", "已有 PR", "")
 
-        seen = self.run_chain(until=lambda actions: ("review", "P1") in actions)
+        seen = self.run_chain(until=lambda actions: bool(self.loop.sessions.running().get("review:P1")))
         self.assertLess(seen.index(("claim", "P1")), seen.index(("review", "P1")))
         issue = self.loop.snapshot(time.time()).children[self.a]
         taken = markers.find(issue.comments, "taken", author=OP, root=self.root)

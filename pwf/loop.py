@@ -449,6 +449,8 @@ class Loop:
                 lf.ahead[p.id] = self.ctx.work.ahead(path, base)
                 lf.files[p.id] = self.ctx.work.changed_files(path, base)
                 lf.delivered[p.id] = (self.prdir(p.id) / "pr.md").exists()
+                if self.local_review and pr is None and not lf.files[p.id]:
+                    lf.delivered[p.id] = False
                 lf.unpushed[p.id] = self.ctx.work.unpushed(path, p.branch)
                 if pr is not None and pr.state == "open":
                     foreign = self.ctx.work.foreign(path, p.branch)
@@ -476,7 +478,12 @@ class Loop:
             p = snap.plan.get(s.pr) if snap.plan else None
             pr = snap.prs.get(s.pr)
             if p and pr and p.attempt == s.attempt:
-                self.conclude_review(p, pr, s.kind, s.attempt, snap)
+                d = self.review_dir(p.id, s.kind, s.attempt)
+                if self.local_review and not (d / "report.json").exists() and not (d / "question.md").exists():
+                    self.log(f"{s.key} exited without a review report or evidence question")
+                    self.bump_fail(p.id, "reviewer", s.attempt)
+                else:
+                    self.conclude_review(p, pr, s.kind, s.attempt, snap)
         elif s.role == "manager":
             if any(e.startswith("insertion:") for e in s.kind.split(",")):
                 self.save_manager_runs({})        # the user stepped in: every event gets fresh manager runs
@@ -495,7 +502,8 @@ class Loop:
             head = self.ctx.work.head(Path(s.cwd))
             if s.kind == "new":
                 base = f"origin/{self.default_branch(self.ctx.repo)}"
-                return (d / "pr.md").exists() and self.ctx.work.ahead(Path(s.cwd), base) > 0
+                return ((d / "pr.md").exists() and self.ctx.work.ahead(Path(s.cwd), base) > 0 and
+                        (not self.local_review or bool(self.ctx.work.changed_files(Path(s.cwd), base))))
             return head != (d / "start-head").read_text().strip()
         except TICK_ERRORS:
             return False
@@ -504,6 +512,14 @@ class Loop:
         """Validate the reviewer's files on disk and publish the decision. False when there is nothing valid."""
         d = self.review_dir(p.id, sha, attempt)
         req, rep, cond = d / "request.json", d / "report.json", d / "conditions.json"
+        question = d / "question.md"
+        if self.local_review and sha == pr.head_sha and question.is_file():
+            issue = next((n for n in p.issues if n in snap.children and snap.children[n].state == "open"), None)
+            if issue is not None:
+                ops.attention(self.ctx, issue, question.read_text(encoding="utf-8"), self.notifier)
+                question.replace(d / "question.handled.md")
+                rep.unlink(missing_ok=True)  # an unresolved dependency takes precedence over a simultaneous report
+                return True
         if not rep.exists():
             return False
         try:
@@ -514,6 +530,25 @@ class Loop:
                 if request.get("HEAD_SHA") != sha or (want_spec and request.get("SPEC_SHA") != want_spec):
                     raise reviewflow.ReviewInvalid("request.json does not match the head and Spec under review")
                 result = reviewflow.conclude_local(req, rep)
+                base = request["BASE_SHA"]
+                pinned = d / "gate-base"
+                # The loop writes this before prepare. Older sessions have only their request and live PR base.
+                if pinned.exists():
+                    if base != pinned.read_text(encoding="ascii").strip():
+                        raise reviewflow.ReviewInvalid("request.json does not match the recorded project gate base")
+                elif base != pr.base_sha:
+                    raise reviewflow.ReviewInvalid("legacy request has no recorded gate for this PR base")
+                if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+                    raise reviewflow.ReviewInvalid("invalid project gate base SHA")
+                if base != pr.base_sha:
+                    checkout = self.ctx.work.worktree_path(p.repo, p.branch)
+                    if not self.ctx.work.has_commit(checkout, pr.base_sha):
+                        self.ctx.work.fetch(p.repo)
+                    if not self.ctx.work.is_ancestor(checkout, base, pr.base_sha):
+                        raise reviewflow.ReviewInvalid("project gate base is outside the committed PR base history")
+                output = json.loads(self.project_gate("conclude", p, base, req, rep))
+                if not isinstance(output, dict) or output.get("verdict") != result["verdict"]:
+                    raise reviewflow.ReviewInvalid("docs/review.py did not confirm the submitted verdict")
                 conclusion = reviewflow.local_markdown(request, result)
                 verdict = "CONDITIONAL" if result["verdict"] == "PASS" and conditions else result["verdict"]
             else:
@@ -734,8 +769,27 @@ class Loop:
             self.ctx.forge.comment(p.repo, pr.number, f"{markers.fmt('repair', pr=p.id, kind=kind, sha=pr.head_sha, attempt=p.attempt)}\n"
                                    f"pworkflow started a repair for {REPAIR_REASONS[kind]}.\n")
 
+    def seed_project_gate(self, p: PlanPR, checkout: Path, base: str) -> bool:
+        """A collision goes through the existing worker question path without modifying author files."""
+        try:
+            return self.ctx.work.seed_project_review(p.repo, checkout, base, reviewflow.DEFAULT_GATE.read_bytes(),
+                                                     self.prdir(p.id) / "seed-review-head")
+        except ValueError as exc:
+            (self.prdir(p.id) / "question.md").write_text(str(exc), encoding="utf-8")
+            raise
+
+    def project_gate(self, command: str, p: PlanPR, base_sha: str, req: Path, *args: Path) -> str:
+        checkout = self.ctx.work.worktree_path(p.repo, p.branch)
+        source = self.ctx.work.project_review_source(checkout, base_sha)
+        if source is None:
+            source = reviewflow.DEFAULT_GATE.read_bytes()
+        return reviewflow.project_gate(source, command, req, checkout,
+                                       verify.local_environment(ops.worker_env_unset(self.ctx)), *args)
+
     def push_open(self, snap: Snapshot, p: PlanPR, pr: Optional[PullRequest]) -> None:
         path = self.ctx.work.worktree(p.repo, p.branch, self.default_branch(p.repo))
+        if self.local_review and pr is None:
+            self.seed_project_gate(p, path, f"origin/{self.default_branch(p.repo)}")
         self.ctx.work.push(path, p.branch)
         if pr is not None:
             return
@@ -769,6 +823,9 @@ class Loop:
         ctx = self.worker_ctx(snap, p)
         if self.policy.local_ci and not self.checkout_candidate(Path(ctx["worktree"]), pr):
             return
+        if (self.local_review and self.ctx.work.changed_files(Path(ctx["worktree"]), pr.base_sha) and
+                self.seed_project_gate(p, Path(ctx["worktree"]), pr.base_sha)):
+            return  # adopted PR: normal push and snapshot refresh before reviewing the new head
         d = self.review_dir(p.id, pr.head_sha, p.attempt)
         (d / "conditions.json").unlink(missing_ok=True)
         refs = [f"{p.repo}#{n}" for n in p.issues]
@@ -789,9 +846,16 @@ class Loop:
                                              conclusion, spec=ctx["spec_sha"], reviewed=old)
                     return
                 request["REPAIR"] = previous
+            (d / "gate-base").write_text(pr.base_sha, encoding="ascii")
+            request["QUESTION_FILE"] = str(d / "question.md")
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
+            try:
+                instructions = self.project_gate("prepare", p, pr.base_sha, d / "request.json")
+            except reviewflow.ReviewInvalid as exc:
+                (self.prdir(p.id) / "question.md").write_text(f"Project review gate needs attention: {exc}")
+                return
             prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
-                                            review_guide=review_guide)
+                                            review_guide=review_guide, project_instructions=instructions)
         else:
             request = reviewflow.build_request(", ".join(refs), ctx["spec_sha"], acceptance, versions)
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
