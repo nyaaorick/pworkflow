@@ -1,17 +1,19 @@
-"""Configuration, and the commands the manager and the user run (plan D7). Every Gitea write here is ordinary;
-privileged writes live in act.py."""
+"""Configuration, and the commands the manager and the user run (plan D7). Every forge write here is ordinary;
+privileged writes live in act.py. A Ctx belongs to one profile (profiles.py): its forge, Git credentials, clones,
+worktrees and run records are that profile's own."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from . import chain, markers, memory
+from . import chain, intake, markers, memory, profiles
 from .forge import Forge, ForgeError
 from .model import LABELS, Plan
 from .notify import Notifier
@@ -22,7 +24,7 @@ HOME = Path(__file__).resolve().parent.parent
 
 PLAN_SCHEMA = """{"v": 1, "parallel": 3, "prs": [
   {"id": "P1", "repo": "Owner/Repo", "issues": [1124], "branch": "feat/short-kebab-name",
-   "title": "PR 标题（中文）", "after": [], "group": "", "files": ["src/area/"], "cli": "", "model": "",
+   "title": "PR title", "after": [], "group": "", "files": ["src/area/"], "cli": "", "model": "",
    "attempt": 1, "notes": "implementation brief for the worker"}]}
 - id: P1, P2 … stable across re-plans; keep ids of PRs already started or merged.
 - issues: chain Issue numbers this PR delivers (one PR may deliver several; an Issue may span several PRs).
@@ -35,13 +37,23 @@ PLAN_SCHEMA = """{"v": 1, "parallel": 3, "prs": [
 
 @dataclass
 class Ctx:
-    cfg: dict
+    cfg: dict                            # the profile's effective configuration (profiles.effective)
     config_path: Path
-    forge: Forge
+    forge: Forge                         # forge.Forge (Gitea) or github.GitHub
     work: Work
     chain: str = ""
     shadow: bool = False
-    home: Path = HOME                    # run/ lives here; tests pass a temp dir
+    home: Path = HOME                    # the pworkflow checkout (skills, active profile); tests pass a temp dir
+    profile: str = "company"
+    state: Optional[Path] = None         # the profile's state directory (run/ and work/); default `home`
+
+    @property
+    def platform(self) -> str:
+        return profiles.platform(self.profile)
+
+    @property
+    def state_dir(self) -> Path:
+        return self.state if self.state is not None else self.home
 
     @property
     def repo(self) -> str:
@@ -57,23 +69,158 @@ class Ctx:
 
     @property
     def rundir(self) -> Path:
-        path = self.home / "run" / self.chain.replace("/", "__").replace("#", "__")
+        path = self.state_dir / "run" / profiles.chain_dirname(self.chain)
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def forge_name(self) -> str:
+        return "GitHub" if self.platform == "github" else "Gitea"
 
 
 def chain_namespace(chain_ref: str) -> str:
     return f"chain-{chain.parse_ref(chain_ref)[1]}" if chain_ref else ""
 
 
-def load(config: Optional[str] = None, chain_ref: Optional[str] = None, shadow: bool = False) -> Ctx:
+def read_config(config: Optional[str] = None) -> Tuple[Path, dict]:
     path = Path(config or os.environ.get("PWF_CONFIG") or HOME / "config.json").resolve()
-    cfg = json.loads(path.read_text())
-    token = json.loads(Path(cfg["secrets_file"]).read_text())["gitea"]["token"]
+    return path, json.loads(path.read_text())
+
+
+# ---- roles: which CLI, model and effort each session role uses ------------------------------------------------------
+ROLES = ("manager", "implementer", "reviewer")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")
+_EFFORT = re.compile(r"^[a-z]{1,16}$")
+
+
+def check_roles(roles: dict, clis: dict) -> None:
+    """Raise ValueError unless `roles` maps each role to a list of {cli, model, effort} naming CLIs in `clis`."""
+    if not isinstance(clis, dict) or not all(isinstance(s, dict) and s.get("argv") for s in clis.values()):
+        raise ValueError("clis: each CLI needs an argv template")
+    if not isinstance(roles, dict):
+        raise ValueError("roles must be an object")
+    for role, entries in roles.items():
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            raise ValueError(f"roles.{role} must be a list of {{cli, model, effort}}")
+        unknown = [e.get("cli") for e in entries if e.get("cli") not in clis]
+        if unknown:
+            raise ValueError(f"roles.{role} names CLIs not in clis: {', '.join(map(str, unknown))}")
+
+
+def roles_summary(roles: dict) -> str:
+    """`manager agy/gemini-4-neon-high/high, implementer …`: each role's first choice."""
+    first = lambda es: "/".join(es[0].get(k) or "-" for k in ("cli", "model", "effort")) if es else "-"
+    return ", ".join(f"{r} {first(roles.get(r) or [])}" for r in ROLES)
+
+
+def _roles_holder(cfg: dict, profile: str) -> dict:
+    """Where `profile` reads its roles: `profiles.<profile>` when it has its own, else the shared top level."""
+    own = (cfg.get("profiles") or {}).get(profile)
+    return own if isinstance(own, dict) and "roles" in own else cfg
+
+
+def roles_view(cfg: dict, profile: str) -> dict:
+    """The roles `profile` runs with and the CLIs it may choose, for the status panel's Roles box."""
+    eff = profiles.effective(cfg, profile)
+    roles, clis = eff.get("roles") or {}, eff.get("clis") or {}
+    used: dict = {}
+    for entries in roles.values():
+        for e in entries or []:
+            if e.get("model"):
+                used.setdefault(e.get("cli"), []).append(e["model"])
+    return {"roles": {r: roles.get(r) or [] for r in ROLES},
+            "clis": [{"name": name, "installed": bool(spec.get("argv") and shutil.which(spec["argv"][0])),
+                      "models": list(dict.fromkeys([*(spec.get("models") or []), *used.get(name, [])])),
+                      "efforts": list(spec.get("efforts") or [])} for name, spec in clis.items()],
+            "shared": _roles_holder(cfg, profile) is cfg}
+
+
+def set_role(path: Path, profile: str, role: str, cli: str, model: str = "", effort: str = "") -> dict:
+    """Make (cli, model, effort) the first choice of `role` where `profile` reads its roles (the shared top level
+    unless that profile has its own `roles`); the fallbacks after it stay, minus another entry for the same CLI.
+    The file is read again right before the atomic rewrite. A chain takes it when its `pwf run` restarts."""
+    path, cfg = read_config(str(path))
+    eff = profiles.effective(cfg, profile)
+    if role not in ROLES:
+        raise ValueError(f"unknown role {role!r}")
+    spec = (eff.get("clis") or {}).get(cli)
+    if not isinstance(spec, dict):
+        raise ValueError(f"unknown cli {cli!r}")
+    model, effort = str(model or "").strip(), str(effort or "").strip()
+    if model and not _MODEL.match(model):
+        raise ValueError(f"model {model!r}: letters, digits and ._:/@+- only")
+    allowed = spec.get("efforts")
+    if effort and not (effort in allowed if allowed else _EFFORT.match(effort)):
+        raise ValueError(f"effort {effort!r} is not one of {', '.join(allowed or ['a lowercase word'])}")
+    holder = _roles_holder(cfg, profile)
+    roles = holder.setdefault("roles", {})
+    entry = {"cli": cli, "model": model, "effort": effort}
+    roles[role] = [entry] + [e for e in (roles.get(role) or [])[1:] if e.get("cli") != cli]
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+    return entry
+
+
+def mcp_warning(spec: dict) -> str:
+    """Why a CLI template would start the user's own MCP servers in every session, or ""."""
+    argv = [str(t) for t in spec.get("argv") or []]
+    name = os.path.basename(argv[0]) if argv else ""
+    if name == "codex" and "--ignore-user-config" not in argv:
+        return "starts your codex MCP servers and plugins in every session: add --ignore-user-config to its argv"
+    if name == "claude" and "--strict-mcp-config" not in argv:
+        return "loads your Claude MCP servers and connectors in every session: add --strict-mcp-config to its argv"
+    return ""
+
+
+def make_ctx(cfg: dict, path: Path, name: str, chain_ref: str = "", shadow: bool = False, home: Path = HOME,
+             forge=None) -> Ctx:
+    """A Ctx for profile `name`: its own token, forge, Git credentials and state directory, and the chain's Spec."""
+    eff = profiles.effective(cfg, name)
+    state = profiles.state_dir(home, eff)
+    eff = profiles.for_chain(eff, state, chain_ref)
+    ns = chain_namespace(chain_ref)
+    if eff["platform"] == "github":
+        from .github import GitHub
+        secret = profiles.token(eff)
+        forge = forge or GitHub(eff["api_url"], secret)
+        work = Work(state / "work", eff["git_url"], namespace=ns, qualify_owner=True,
+                    env=profiles.git_env(eff, state, secret), partial=False)
+    else:
+        forge = forge or Forge(eff["gitea_url"], profiles.token(eff))
+        work = Work(state / "work", eff["gitea_url"], namespace=ns)
+    return Ctx(eff, path, forge, work, chain_ref, shadow, home=home, profile=name, state=state)
+
+
+def load(config: Optional[str] = None, chain_ref: Optional[str] = None, shadow: bool = False,
+         profile: Optional[str] = None) -> Ctx:
+    """The Ctx a command runs with. Profile: --profile, else $PWF_PROFILE (set for manager sessions), else the
+    profile the chain was started under, else the active profile."""
+    path, cfg = read_config(config)
     ref = chain_ref or os.environ.get("PWF_CHAIN", "")
-    ns = chain_namespace(ref)
-    return Ctx(cfg, path, Forge(cfg["gitea_url"], token), Work(HOME / "work", cfg["gitea_url"], namespace=ns),
-               ref, shadow)
+    try:
+        name = profiles.resolve(cfg, HOME, ref, profile or os.environ.get("PWF_PROFILE", ""))
+        return make_ctx(cfg, path, name, ref, shadow)
+    except profiles.ProfileError as exc:
+        raise SystemExit(f"pwf: {exc}") from None
+
+
+# On GitHub the one token can do what the loop alone may do; `pwf api` (the manager's raw access) refuses it.
+_PRIVILEGED_API = re.compile(r"^/repos/[^/]+/[^/]+/(?:pulls/\d+/(?:merge|reviews|update-branch)\b|merges\b|git/|"
+                             r"contents/|branches/[^?]*/protection|rulesets|collaborators|hooks|keys|actions/secrets)")
+
+
+def check_api(ctx: Ctx, method: str, path: str) -> None:
+    if ctx.platform == "github" and method.upper() != "GET" and _PRIVILEGED_API.match(path.split("?", 1)[0]):
+        raise SystemExit(f"pwf api: {method.upper()} {path} is a privileged write; only the loop merges, approves "
+                         "or pushes")
+
+
+def worker_env_unset(ctx: Ctx) -> List[str]:
+    """Variables implementer and reviewer sessions must not inherit: the profile's API token."""
+    name = ctx.cfg.get("token_env") if ctx.platform == "github" else ""
+    return [name] if name else []
 
 
 def need_chain(ctx: Ctx) -> None:
@@ -85,18 +232,17 @@ def label_names(issue: dict) -> List[str]:
     return [lab["name"] for lab in issue.get("labels") or []]
 
 
-def take_over(ctx: Ctx, n: int) -> None:
-    """Label pwf/managed, assign the operator, comment 「由 pwf 接管」 once (design §5). Safe to repeat."""
-    repo = ctx.repo
-    issue = ctx.forge.issue(repo, n)
-    if "pwf/managed" not in label_names(issue):
-        ctx.forge.add_labels(repo, n, ["pwf/managed"])
-    assignees = [a["login"] for a in issue.get("assignees") or []]
-    if ctx.operator not in assignees:
-        ctx.forge.edit_issue(repo, n, assignees=assignees + [ctx.operator])
-    comments = [chain.comment_from(d) for d in ctx.forge.comments(repo, n)]
-    if not markers.find(comments, "taken", author=ctx.operator):
-        ctx.forge.comment(repo, n, f"{markers.fmt('taken', root=ctx.root)}\n由 pwf 接管。所属链: #{ctx.root}\n")
+def latest_spec(ctx: Ctx, work: Optional[Work] = None) -> str:
+    """The head of the chain's Spec branch right now (fetched): the profile's, or its root repository's own."""
+    w = work or ctx.work
+    branch = ctx.cfg.get("spec_branch") or "main"
+    return w.spec_main(ctx.cfg["spec_repo"]) if branch == "main" else w.spec_main(ctx.cfg["spec_repo"], branch)
+
+
+def claim(ctx: Ctx, numbers: List[int], spec_sha: str) -> Tuple[bool, str]:
+    """Claim chain Issues for this chain (intake.py): label, assign, marker with the profile and Spec SHA."""
+    return intake.claim(ctx.forge, ctx.repo, ctx.root, list(numbers), ctx.operator, spec_sha, ctx.profile,
+                        intake.lock_path(ctx.state_dir, ctx.repo))
 
 
 def _children(ctx: Ctx) -> List[int]:
@@ -104,12 +250,14 @@ def _children(ctx: Ctx) -> List[int]:
 
 
 def child_add(ctx: Ctx, n: int) -> None:
+    """Link an Issue into the chain (the root is blocked by it). It is claimed when a plan PR delivering it starts."""
     if n not in _children(ctx):
         ctx.forge.add_dependency(ctx.repo, ctx.root, ctx.repo, n)
-    take_over(ctx, n)
 
 
 def child_new(ctx: Ctx, title: str, body: str) -> int:
+    """A new Issue pworkflow derived from work it already took (a re-cut, a review condition): it carries
+    pwf/managed at once and gets its claim record (Spec SHA) when its PR starts."""
     n = ctx.forge.create_issue(ctx.repo, title, body, labels=["pwf/managed"])["number"]
     child_add(ctx, n)
     return n
@@ -118,28 +266,31 @@ def child_new(ctx: Ctx, title: str, body: str) -> int:
 def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
     """Validate, stamp the basis (explicit, $PWF_SNAPSHOT_BASIS, or current), post the plan comment on the root."""
     plan = Plan.from_json(text)
-    snap = chain.read_snapshot(ctx.forge, ctx.chain, ctx.operator)
-    errors = plan.validate(set(snap.children))
+    supplied_basis = (basis or "").strip() or os.environ.get("PWF_SNAPSHOT_BASIS", "").strip()
+    root, children = chain.read_issues(ctx.forge, ctx.chain, ctx.operator,
+                                       include_child_comments=not supplied_basis)
+    errors = plan.validate(set(children))
     errors += [f"plan PR {p.id!r}: phase 1 PRs stay in {ctx.repo}" for p in plan.prs if p.repo != ctx.repo]
     if errors:
         raise SystemExit("plan rejected:\n  " + "\n  ".join(errors))
-    plan.basis = (basis or "").strip() or os.environ.get("PWF_SNAPSHOT_BASIS", "").strip() or snap.fingerprint
-    plan.v = (snap.plan.v + 1) if snap.plan else 1
-    ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow 计划更新。"))
+    plan.basis = supplied_basis or chain.fingerprint(root, children)
+    current = chain.latest_plan(root.comments, ctx.operator)
+    plan.v = current.v + 1 if current else 1
+    ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow plan updated."))
     return plan
 
 
 def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:
-    ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('ack', id=comment_id)}\n{note or '已处理。'}\n")
+    ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('ack', id=comment_id)}\n{note or 'Acknowledged.'}\n")
 
 
 def attention(ctx: Ctx, n: int, text: str, notifier: Optional[Notifier] = None) -> None:
     issue = ctx.forge.issue(ctx.repo, n)
     if "pwf/attention" not in label_names(issue):
         ctx.forge.add_labels(ctx.repo, n, ["pwf/attention"])
-        ctx.forge.comment(ctx.repo, n, f"需要你决定: {markers.inert(text)}\n\n回复一条以 `/pwf answer` 开头的评论即可。\n")
+        ctx.forge.comment(ctx.repo, n, f"Your input is needed: {markers.inert(text)}\n\nReply with a comment starting with `/pwf answer`.\n")
     key = f"attention:{ctx.chain}:{n}:" + hashlib.sha256(text.encode()).hexdigest()[:8]
-    (notifier or Notifier(ctx.cfg, ctx.rundir, ctx.shadow)).send(key, f"{ctx.repo} 工单 #{n} 需要你决定: {text}")
+    (notifier or Notifier(ctx.cfg, ctx.rundir, ctx.shadow)).send(key, f"{ctx.repo} Issue #{n} needs your input: {text}")
 
 
 def memory_issue(ctx: Ctx) -> int:
@@ -147,11 +298,15 @@ def memory_issue(ctx: Ctx) -> int:
 
 
 def retro_done(ctx: Ctx, pr_id: str, note: str = "") -> None:
-    snap = chain.read_snapshot(ctx.forge, ctx.chain, ctx.operator)
-    pr = snap.prs.get(pr_id)
+    comments = (chain.comment_from(raw) for raw in ctx.forge.comments(ctx.repo, ctx.root))
+    plan = chain.latest_plan(comments, ctx.operator)
+    entry = plan.get(pr_id) if plan else None
+    if entry is None:
+        raise SystemExit(f"no PR for plan id {pr_id}")
+    pr = ctx.forge.pr_by_branch(entry.repo, ctx.forge.default_branch(entry.repo), entry.branch)
     if not pr:
         raise SystemExit(f"no PR for plan id {pr_id}")
-    ctx.forge.comment(pr.repo, pr.number, f"{markers.fmt('retro', pr=pr_id)}\n{note or '复盘完成。'}\n")
+    ctx.forge.comment(entry.repo, int(pr["number"]), f"{markers.fmt('retro', pr=pr_id)}\n{note or 'Retrospective complete.'}\n")
 
 
 def say(ctx: Ctx, text: str) -> None:
@@ -160,8 +315,8 @@ def say(ctx: Ctx, text: str) -> None:
 
 def adopt(ctx: Ctx, repo: str, title: str, issues: List[int], body: str = "") -> str:
     """Create a chain root (pwf/chain) blocked by the given Issues. The user adds pwf/go to start it."""
-    body = body or ("## 目标\n\n（由链上各工单共同交付）\n\n## 不做\n\n## 验收\n\n链上所有工单关闭。\n\n## 约束\n\n"
-                    f"仓库: {repo}\n")
+    body = body or ("## Goal\n\nThe child Issues deliver this goal together.\n\n## Out of scope\n\n## Acceptance\n\nEvery child Issue is closed.\n\n## Constraints\n\n"
+                    f"Repository: {repo}\n")
     root = ctx.forge.create_issue(repo, title, body, labels=["pwf/chain"])["number"]
     for n in issues:
         ctx.forge.add_dependency(repo, root, repo, n)
@@ -171,11 +326,16 @@ def adopt(ctx: Ctx, repo: str, title: str, issues: List[int], body: str = "") ->
 def launchd_plist(ctx: Ctx) -> bytes:
     """One LaunchAgent per chain instance: restarted after a crash or reboot, not after a clean exit (root closed)."""
     import plistlib
-    label = "com.pworkflow." + ctx.chain.replace("/", ".").replace("#", ".").lower()
+    if ctx.platform == "github" and ctx.cfg.get("token_env") and profiles._unfilled(ctx.cfg.get("secrets_file")):
+        raise SystemExit(f"pwf launchd: a LaunchAgent does not see ${ctx.cfg['token_env']}; give the {ctx.profile} "
+                         "profile a secrets_file with github.token")
+    scope = "" if ctx.profile == "company" else f"{ctx.profile}."   # company keeps the labels it always had
+    label = "com.pworkflow." + scope + ctx.chain.replace("/", ".").replace("#", ".").lower()
     log = str(ctx.rundir / "launchd.log")
     return plistlib.dumps({
         "Label": label,
-        "ProgramArguments": [sys.executable, "-m", "pwf", "--config", str(ctx.config_path), "run", ctx.chain],
+        "ProgramArguments": [sys.executable, "-m", "pwf", "--config", str(ctx.config_path), "--profile", ctx.profile,
+                             "run", ctx.chain],
         "WorkingDirectory": str(ctx.home),
         "EnvironmentVariables": {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(ctx.home)},
         "RunAtLoad": True,
@@ -190,14 +350,14 @@ def peer_chains(ctx: Ctx, exclude: Optional[Path] = None) -> List[dict]:
     """In-flight summaries of live sibling chains running on the same repository (read-only)."""
     if not ctx.chain:
         return []
-    run_root = ctx.home / "run"
+    run_root = ctx.state_dir / "run"
     try:
         if not run_root.is_dir():
             return []
         entries = sorted(run_root.iterdir())
     except OSError:
         return []
-    own = exclude if exclude is not None else (run_root / ctx.chain.replace("/", "__").replace("#", "__"))
+    own = exclude if exclude is not None else (run_root / profiles.chain_dirname(ctx.chain))
     our_real = os.path.realpath(own)
     repo = ctx.repo
     peers: List[dict] = []
@@ -270,7 +430,8 @@ def doctor(ctx: Ctx, live: bool = False) -> int:
         except (ForgeError, OSError, KeyError, ValueError) as exc:
             checks.append((False, name, str(exc)[:200]))
 
-    check("gitea reachable", lambda: "version " + ctx.forge.version())
+    print(f"profile {ctx.profile} ({ctx.forge_name}), state {ctx.state_dir}")
+    check(f"{ctx.platform} reachable", lambda: "version " + ctx.forge.version())
 
     def token_user() -> str:
         who = ctx.forge.me()
@@ -279,10 +440,44 @@ def doctor(ctx: Ctx, live: bool = False) -> int:
         return who
 
     check("token user", token_user)
-    for key in ("gitea_py", "workspace", "secrets_file"):
-        check(key, lambda key=key: str(Path(ctx.cfg[key]).resolve(strict=True)))
+    if ctx.platform == "gitea":
+        for key in ("gitea_py", "workspace", "secrets_file"):
+            check(key, lambda key=key: str(Path(ctx.cfg[key]).resolve(strict=True)))
+    else:
+        def spec_head(spec) -> str:
+            repo, branch, folder = spec
+            head = ctx.forge.branch_head(repo, branch)
+            if folder and not ctx.forge.request("GET", f"/repos/{repo}/contents/{folder}", params={"ref": branch},
+                                                ok404=True):
+                raise ValueError(f"{profiles.spec_label(spec)}: no {folder}/ on that branch")
+            return f"{profiles.spec_label(spec)} {head[:12]}"
+
+        own = (ctx.cfg["spec_repo"], ctx.cfg.get("spec_branch") or "main", ctx.cfg.get("spec_dir") or "")
+        if ctx.chain:
+            now = ctx.cfg.get("spec_config")
+            check("spec repo (this chain)", lambda: spec_head(own) + (
+                f"; kept from its start, the config now says {profiles.spec_label(tuple(now))}" if now else ""))
+        else:
+            check("spec repo", lambda: spec_head(own) if own[0] else
+                  f"{profiles.spec_label(own)} (in each chain's root repository)")
+            for repo in sorted(ctx.cfg.get("repos") or {}):
+                spec = profiles.spec_of(ctx.cfg, repo)
+                if spec != own:
+                    check(f"spec repo for {repo}", lambda spec=spec: spec_head(spec))
+        def ci_read(repo: str) -> str:
+            """Every tick reads the CI of main and of each open head (Commit statuses and Checks, read), `ci` or not."""
+            branch = ctx.forge.default_branch(repo)
+            sha = ctx.forge.branch_head(repo, branch)
+            return f"{repo}@{branch} {sha[:12]} {ctx.forge.combined_status(repo, sha)['state'] or 'no status yet'}"
+
+        for repo in ([ctx.repo] if ctx.chain else sorted(ctx.cfg.get("repos") or {})):
+            check(f"ci readable for {repo}", lambda repo=repo: ci_read(repo))
+        allowed = [r for r, v in (ctx.cfg.get("repos") or {}).items() if (v or {}).get("auto_merge")]
+        check("auto-merge repos", lambda: ", ".join(allowed) or "none (passing PRs wait for a manual merge)")
     for name, spec in ctx.cfg["clis"].items():
         check(f"cli {name}", lambda spec=spec: shutil.which(spec["argv"][0]) or _missing(spec["argv"][0]))
+        if mcp_warning(spec):
+            checks.append((False, f"cli {name} MCP", mcp_warning(spec)))
     check("memory issue", lambda: ", ".join(f"#{i['number']} {i['state']}" for i in ctx.forge.search_issues(
         ctx.cfg["memory_repo"], ["pwf/memory"])) or "missing (created on first run)")
     if ctx.chain:

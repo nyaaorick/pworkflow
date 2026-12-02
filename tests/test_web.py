@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
-from pwf import markers, ops
+from pwf import cli, markers, ops
 from pwf.forge import ForgeError
+from pwf.loop import Loop
 from pwf.model import Plan, PlanPR
-from pwf.web import Panel, make_server
+from pwf.sessions import is_chain_locked
+from pwf.web import Panel, make_server, open_in_browser, running_panel
 from pwf.work import Work
 
 OP, REPO, ROOT = "op", "Calc/App", 100
@@ -200,6 +205,8 @@ class HttpTest(PanelCase):
         status, raw = self.call("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b"https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js", raw)
+        self.assertNotIn(b'id="prof"', raw)
+        self.assertNotIn(b"/api/profile", raw)
         status, raw = self.call("GET", "/api/state")
         self.assertEqual((status, [p["id"] for p in json.loads(raw)["prs"]]), (200, ["P1", "P2", "P3", "P4"]))
         self.assertEqual(self.call("GET", "/nope")[0], 404)
@@ -232,6 +239,64 @@ class HttpTest(PanelCase):
         self.assertEqual(self.call("POST", "/api/control", None, header)[0], 400)
         self.assertEqual(self.call("POST", "/api/state", {}, header)[0], 404)
         self.assertEqual(self.forge.writes, [])
+
+
+class StartupTest(PanelCase):
+    def run_cli(self, platform, *args):
+        self.ctx.cfg["tick_seconds"] = 0
+
+        def finish(loop):
+            loop.done = True
+
+        with patch.object(cli.ops, "load", return_value=self.ctx), patch.object(cli.sys, "platform", platform), \
+                patch.object(Loop, "tick", new=finish), patch("pwf.loop.shutil.which", return_value=None):
+            return cli.main(list(args))
+
+    def test_mac_run_opens_its_chain_panel_and_closes_it_on_exit(self):
+        def read_panel(url):
+            self.assertTrue(is_chain_locked(self.ctx.rundir))
+            address = urlsplit(url)
+            self.assertEqual(address.hostname, "127.0.0.1")
+            conn = http.client.HTTPConnection(address.hostname, address.port, timeout=5)
+            try:
+                conn.request("GET", "/api/state")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response)["chain"]["ref"], self.ctx.chain)
+            finally:
+                conn.close()
+
+        with patch("pwf.web.open_in_browser", side_effect=read_panel) as opener:
+            self.assertEqual(self.run_cli("darwin", "run", self.ctx.chain), 0)
+        opener.assert_called_once()
+        address = urlsplit(opener.call_args.args[0])
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection((address.hostname, address.port), timeout=1)
+
+    def test_headless_runs_skip_the_panel(self):
+        with patch("pwf.web.running_panel") as panel:
+            for platform, options in [("darwin", ["--no-ui"]), ("darwin", ["--once"]), ("linux", [])]:
+                with self.subTest(platform=platform, options=options):
+                    self.assertEqual(self.run_cli(platform, "run", self.ctx.chain, *options), 0)
+        panel.assert_not_called()
+
+    def test_standalone_mac_panel_opens_unless_disabled(self):
+        with patch("pwf.web.serve") as serve:
+            self.assertEqual(self.run_cli("darwin", "web", self.ctx.chain, "--port", "7777"), 0)
+            serve.assert_called_once_with(self.ctx, 7777, open_ui=True)
+            serve.reset_mock()
+            self.assertEqual(self.run_cli("darwin", "web", self.ctx.chain, "--no-open"), 0)
+            serve.assert_called_once_with(self.ctx, 8765, open_ui=False)
+
+    def test_automatic_ports_allow_parallel_panels(self):
+        with running_panel(self.ctx, port=0) as (first, _), running_panel(self.ctx, port=0) as (second, _):
+            self.assertNotEqual(urlsplit(first).port, urlsplit(second).port)
+
+    def test_open_uses_macos_default_browser(self):
+        url = "http://127.0.0.1:7777/"
+        with patch("pwf.web.subprocess.run") as run:
+            open_in_browser(url)
+        run.assert_called_once_with(["/usr/bin/open", url], check=True, timeout=5)
 
 
 if __name__ == "__main__":

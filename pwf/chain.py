@@ -1,4 +1,5 @@
-"""Read one chain (root Issue, children, plan, plan PRs, CI) from Gitea into a `model.Snapshot`."""
+"""Read one chain (root Issue, children, plan, plan PRs, CI) from the forge (Gitea or GitHub) into a
+`model.Snapshot`."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
-from . import markers
+from . import intake, markers
 from .forge import Forge, repo_of
 from .model import Comment, Issue, Plan, PullRequest, Snapshot
 
@@ -16,7 +17,8 @@ _REF = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)")
 _RED = ("failure", "error")
 _IGNORED_LABEL = "pwf/attention"
 
-Cache = Dict[Tuple[str, str, int], Tuple[Tuple[str, Any], List[Comment]]]
+# (kind, repo, number) -> (signature, comments); ("final", repo, branch) -> (PullRequest, merge commit sha)
+Cache = Dict[Tuple[Any, ...], Any]
 
 
 def parse_ref(ref: str) -> Tuple[str, int]:
@@ -48,10 +50,20 @@ def issue_from(d: Dict[str, Any], repo: str) -> Issue:
                  updated_at=d.get("updated_at") or "")
 
 
+def _fp_labels(c: Issue) -> List[str]:
+    """Labels that count as a change. An open child no one has taken yet counts as `pwf/managed` already, so the
+    claim (intake.py) does not wake the manager; a hand-back (label removed after the claim) still does. Closed
+    children keep their real labels, as before intake existed."""
+    labels = set(c.labels) - {_IGNORED_LABEL}
+    if c.state == "open" and not markers.find(c.comments, "taken"):   # comments are read for open children only
+        labels.add("pwf/managed")
+    return sorted(labels)
+
+
 def fingerprint(root: Issue, children: Union[Dict[int, Issue], Iterable[Issue]]) -> str:
     kids = sorted(children.values() if isinstance(children, dict) else children, key=lambda c: c.number)
     payload = [root.title, root.body,
-               [[c.number, c.state, sorted(set(c.labels) - {_IGNORED_LABEL}),
+               [[c.number, c.state, _fp_labels(c),
                  hashlib.sha256((c.title + "\n" + c.body).encode("utf-8")).hexdigest()] for c in kids]]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -94,35 +106,54 @@ def _pull_request(forge: Forge, cache: Cache, raw: Dict[str, Any], repo: str, br
     base = raw.get("base") or {}
     state, times = _ci(forge, repo, sha)
     mergeable = raw.get("mergeable")
+    merge_state = raw.get("mergeable_state") or ""
+    author = (raw.get("user") or {}).get("login") or ""
+    needs_approval = False
+    if merge_state == "blocked" and callable(getattr(forge, "approval_needed", None)):
+        needs_approval = bool(forge.approval_needed(repo, int(raw["number"]), base.get("ref") or "", author))
     return PullRequest(
         repo=repo, number=int(raw["number"]), title=raw.get("title") or "", state=raw.get("state") or "open",
         merged=bool(raw.get("merged")), head_branch=branch, head_sha=sha,
         base_branch=base.get("ref") or "", base_sha=base.get("sha") or "",
         mergeable=mergeable if isinstance(mergeable, bool) else None, ci_state=state,
         ci_since=max(times) if times else iso_epoch(raw.get("updated_at")),
-        author=(raw.get("user") or {}).get("login") or "",
-        comments=_comments(forge, cache, "pr", repo, raw), merged_at=raw.get("merged_at") or "")
+        author=author, comments=_comments(forge, cache, "pr", repo, raw), merged_at=raw.get("merged_at") or "",
+        merge_state=merge_state, needs_approval=needs_approval, body=raw.get("body") or "")
 
 
-def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[float] = None,
-                  cache: Optional[Cache] = None) -> Snapshot:
+def read_issues(forge: Forge, root_ref: str, operator: str, cache: Optional[Cache] = None,
+                *, include_child_comments: bool = True, include_blockers: bool = False) -> Tuple[Issue, Dict[int, Issue]]:
+    """Read the root with its comments and the children needed by the caller."""
     repo, number = parse_ref(root_ref)
     cache = {} if cache is None else cache
-    now = time.time() if now is None else now
 
     raw_root = forge.issue(repo, number)
     root = issue_from(raw_root, repo)
     root.comments = _comments(forge, cache, "root", repo, raw_root)
 
+    intake_open = include_blockers and root.state == "open" and root.has("pwf/go")
     children: Dict[int, Issue] = {}
     for raw in forge.dependencies(repo, number):
         if raw.get("pull_request") or repo_of(raw, repo).lower() != repo.lower():
             continue
         child = issue_from(raw, repo)
-        if child.state == "open":
+        if child.state == "open" and (include_child_comments or intake_open):
             child.comments = _comments(forge, cache, "issue", repo, raw)
+            if intake_open and intake.state(child, number, operator) in intake.NEEDS_CLAIM:   # gates its claim
+                child.blocked_by = [f"{repo_of(b, repo)}#{b['number']}" for b in forge.dependencies(repo, child.number)
+                                    if b.get("state") == "open"
+                                    and not (repo_of(b, repo).lower() == repo.lower()
+                                             and int(b["number"]) in (number, child.number))]
         children[child.number] = child
-    children = dict(sorted(children.items()))
+    return root, dict(sorted(children.items()))
+
+
+def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[float] = None,
+                  cache: Optional[Cache] = None) -> Snapshot:
+    cache = {} if cache is None else cache
+    now = time.time() if now is None else now
+    root, children = read_issues(forge, root_ref, operator, cache, include_blockers=True)
+    repo = root.repo
 
     plan = latest_plan(root.comments, operator)
     defaults: Dict[str, str] = {}
@@ -134,16 +165,38 @@ def read_snapshot(forge: Forge, root_ref: str, operator: str, now: Optional[floa
 
     prs: Dict[str, PullRequest] = {}
     merge_shas = set()
-    for p in plan.prs if plan else []:
-        raw = forge.pr_by_branch(p.repo, default(p.repo), p.branch)
+    plan_prs = plan.prs if plan else []
+    batch_lookup = getattr(forge, "prs_by_branch", None)
+    branches_by_repo: Dict[str, List[str]] = {}
+    if callable(batch_lookup):
+        for p in plan_prs:
+            if ("final", p.repo, p.branch) not in cache:
+                branches_by_repo.setdefault(p.repo, []).append(p.branch)
+    bulk = {r: batch_lookup(r, default(r), branches) for r, branches in branches_by_repo.items() if len(branches) > 1}
+    for p in plan_prs:
+        final = cache.get(("final", p.repo, p.branch))
+        if final is not None:                # merged and its retrospective recorded: it can no longer change
+            prs[p.id] = final[0]
+            if final[1]:
+                merge_shas.add(final[1])
+            continue
+        raw = bulk[p.repo].get(p.branch) if p.repo in bulk else forge.pr_by_branch(p.repo, default(p.repo), p.branch)
         if not raw:
             continue
-        prs[p.id] = _pull_request(forge, cache, raw, p.repo, p.branch)
-        if prs[p.id].merged and raw.get("merge_commit_sha"):
+        prs[p.id] = pr = _pull_request(forge, cache, raw, p.repo, p.branch)
+        if pr.merged and raw.get("merge_commit_sha"):
             merge_shas.add(raw["merge_commit_sha"])
+        if pr.merged and markers.find(pr.comments, "retro", author=operator, pr=p.id):
+            cache[("final", p.repo, p.branch)] = (pr, raw.get("merge_commit_sha") or "")
 
     main_sha = forge.branch_head(repo, default(repo))
     main_ci = _ci(forge, repo, main_sha)[0]
+    ours = main_ci in _RED and main_sha in merge_shas
+    if main_ci in _RED and not ours and callable(getattr(forge, "commit_pulls", None)):
+        # GitHub has no merge commit on PRs: ask which merged PR brought main's head in (one call, only while red)
+        merged = {(pr.repo.lower(), pr.number) for pr in prs.values() if pr.merged}
+        ours = any((repo.lower(), int(x["number"])) in merged and x.get("merged_at")
+                   for x in forge.commit_pulls(repo, main_sha))
     return Snapshot(root=root, children=children, plan=plan, prs=prs, fingerprint=fingerprint(root, children),
-                    main_ci=main_ci, main_red_after_ours=main_ci in _RED and main_sha in merge_shas,
+                    main_ci=main_ci, main_red_after_ours=ours,
                     operator=operator, now=now, main_sha=main_sha)

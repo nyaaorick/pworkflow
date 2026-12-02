@@ -3,12 +3,16 @@
 Order of the output: stop_all / stop, manager events (manager, attention, notify), the actions that need no worker
 slot in plan order, then slot candidates (every repair, every review, every start_impl) while slots remain.
 Only markers written by `snap.operator` count; only markers of the PR's current attempt count toward limits.
+
+Intake (intake.py): a plan PR whose Issues are not all claimed starts only while the root is not paused and every
+open blocker of those Issues is delivered by the same PR; its start_impl carries the Issues to claim. `pwf/pause`
+freezes new claims only: claimed work keeps starting, being reviewed, repaired and merged, and the manager runs.
 """
 from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
-from . import markers
+from . import intake, markers
 from .model import Action, Issue, LocalFacts, PlanPR, Policy, PullRequest, Session, Snapshot, failure_key
 
 
@@ -19,8 +23,11 @@ class _Ctx:
         self.paused = snap.root.has("pwf/pause")
         self.plain: List[Action] = []                   # actions that need no worker slot
         self.cands: List[Tuple[int, Action]] = []       # (0 repair | 1 review, action)
-        self.starts: List[PlanPR] = []                  # start candidates; group and files are checked last
+        self.starts: List[Tuple[PlanPR, List[int]]] = []  # start candidates and the Issues they must claim first
         self.triage: List[PlanPR] = []                  # plan PRs over their limits
+        repo = snap.root.repo
+        self.chain_refs = {f"{repo}#{n}".lower() for n in snap.children}
+        self.skipped = [f"{repo}#{n}" for n, i in snap.children.items() if i.has("pwf/skip")]   # blockers met
 
     def issues(self, p: PlanPR) -> List[Optional[Issue]]:
         return [self.snap.children.get(n) for n in p.issues]
@@ -54,6 +61,12 @@ class _Ctx:
 
     def marks(self, pr: PullRequest, kind: str, /, **match: object):
         return markers.find(pr.comments, kind, author=self.snap.operator, **match)
+
+    def claim_state(self, i: Issue) -> str:
+        return intake.state(i, self.snap.root.number, self.snap.operator)
+
+    def to_claim(self, p: PlanPR) -> List[int]:
+        return [i.number for i in self.issues(p) if not self.finished(i) and self.claim_state(i) in intake.NEEDS_CLAIM]
 
     def failed(self, p: PlanPR, roles: Tuple[str, ...]) -> bool:
         return any(self.local.failures.get(failure_key(r, p.id, p.attempt), 0) >= self.policy.max_session_failures
@@ -101,7 +114,7 @@ def _stops(c: _Ctx) -> List[Action]:
             why = "PR left the plan"
         elif all(c.finished(i) for i in c.issues(p)):
             why = "every Issue closed or skipped"
-        elif any(i is not None and not i.has("pwf/managed") for i in c.issues(p)):
+        elif any(not c.finished(i) and c.claim_state(i) in intake.BLOCKED for i in c.issues(p)):
             why = "an Issue was handed back"
         else:
             continue
@@ -120,7 +133,7 @@ def _insertions(c: _Ctx) -> List[str]:
 
 
 def _manager(c: _Ctx) -> List[Action]:
-    if "manager" in c.running or c.paused:
+    if "manager" in c.running:
         return []
     ev: List[str] = []
     if c.plan is None:
@@ -135,7 +148,7 @@ def _manager(c: _Ctx) -> List[Action]:
     ev += [f"triage:{p.id}" for p in c.triage]
     ev += [f"question:{pid}" for pid in c.local.questions]
     fixing = any(q.main_fix and not c.done(q) for q in c.plan.prs) if c.plan else False
-    if c.snap.main_red_after_ours and not fixing:   # quiet while a fix is in flight; again if main is red after it
+    if c.snap.main_red_after_ours and c.policy.require_ci and not fixing:   # quiet while a fix is in flight
         ev.append("main-red")
 
     sent: List[str] = []
@@ -149,11 +162,11 @@ def _manager(c: _Ctx) -> List[Action]:
             p = by_id[e[len("triage:"):]]
             first = c.snap.children.get(p.issues[0])
             if first is None or not first.has("pwf/attention"):
-                text = f"计划 PR {p.id} 超出重试上限，管理者连续 {n} 次分诊失败，需要你来判断。"
+                text = f"Plan PR {p.id} exceeded its retry limit after {n} failed triage attempts. Your input is needed."
                 extra.append(Action("attention", p.id, "manager failed to triage",
                                     {"issue": p.issues[0], "text": text}))
         else:
-            text = f"管理者处理事件 {e} 已连续失败 {n} 次，已不再重试，请检查。"
+            text = f"The manager stopped retrying event {e} after {n} failed attempts. Please investigate."
             extra.append(Action("notify", "", "manager event keeps failing",
                                 {"key": "manager-failed:" + e, "text": text}))
     return ([Action("manager", reason="events: " + ", ".join(sent), data={"events": sent})] if sent else []) + extra
@@ -173,7 +186,14 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
                 c.plain.append(Action("close_issues", p.id, "merged; every PR naming these Issues merged",
                                       {"issues": nums}))
         return
-    if (any(i is not None and (i.has("pwf/attention") or not i.has("pwf/managed")) for i in issues)
+    open_issues = [i for i in issues if not c.finished(i)]
+    elsewhere = [i.number for i in open_issues if c.claim_state(i) == intake.ELSEWHERE]
+    if elsewhere and not c.busy(p.id):
+        refs = ", ".join(f"#{n}" for n in elsewhere)
+        c.plain.append(Action("notify", p.id, "Issue claimed by another chain", {
+            "key": f"claimed-elsewhere:{p.id}:{refs}",
+            "text": f"Another chain claimed Issues {refs}. Update the plan before starting PR {p.id}."}))
+    if (any(i.has("pwf/attention") or c.claim_state(i) in intake.BLOCKED for i in open_issues)
             or c.busy(p.id) or p.id in c.local.questions):    # a worker question waits for the manager
         return
 
@@ -182,8 +202,11 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
         c.plain.append(Action("refire_ci", p.id, "reopen after an interrupted refire",
                               {"sha": pr.head_sha, "reopen": True}))
     elif closed or c.local.foreign_push.get(p.id):
+        if not any(i.has("pwf/managed") for i in open_issues):
+            return                              # already handed back: nothing left to hand back or announce
         why = "pr-closed" if closed else "foreign-push"
-        text = f"计划 PR {p.id} " + ("的 PR 被关闭且未合并" if closed else "的分支被他人推送") + "，已交还给你。"
+        text = (f"pworkflow handed back plan PR {p.id} because "
+                + ("the PR was closed without merging." if closed else "someone else pushed to its branch."))
         c.plain.append(Action("handback", p.id, why, {"issues": list(p.issues), "why": why}))
         c.plain.append(Action("notify", p.id, why, {"key": f"handback:{p.id}", "text": text}))
     elif pr is None:
@@ -192,18 +215,43 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
         elif c.failed(p, ("implementer",)):
             c.triage.append(p)
         elif all(c.after_done(d) for d in p.after):
-            c.starts.append(p)
+            claim = c.to_claim(p)
+            if _claims_ready(c, p, claim):
+                c.starts.append((p, claim))
     else:
+        claim = c.to_claim(p) if c.policy.local_ci else []
+        if claim:
+            # An adopted GitHub PR can already be open when its Issue enters the chain.
+            if all(c.after_done(d) for d in p.after) and _claims_ready(c, p, claim):
+                c.plain.append(Action("claim", p.id, "pin the Spec for an existing PR", {"claim": claim}))
+            return
         _open_pr(c, p, pr)
+
+
+def _claims_ready(c: _Ctx, p: PlanPR, claim: List[int]) -> bool:
+    if claim and c.paused:
+        return False
+    unmet = sorted({ref for n in claim for ref in intake.unmet_blockers(
+        c.snap.children[n], p.issues, p.repo, c.skipped)})
+    outside = [r for r in unmet if r.lower() not in c.chain_refs]
+    if outside:
+        refs = ", ".join(outside)
+        c.plain.append(Action("notify", p.id, "waiting for a blocker outside the chain", {
+            "key": f"blocked-outside:{p.id}:{refs}",
+            "text": f"Plan PR {p.id} is waiting for external dependencies {refs} to close."}))
+    return not unmet
 
 
 def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     if c.local.unpushed.get(p.id):
         c.plain.append(Action("push_open_pr", p.id, "local head not on the remote"))
         return
-    head, a, limit = pr.head_sha, p.attempt, c.policy.max_repairs
+    head, a, limit, pol = pr.head_sha, p.attempt, c.policy.max_repairs, c.policy
     reviews = [f for _, f in c.marks(pr, "review", pr=p.id, attempt=a)
                if f.get("verdict") in ("PASS", "CONDITIONAL", "FAIL")]
+    if pol.local_ci:
+        spec = intake.pr_spec(c.snap, p)
+        reviews = [f for f in reviews if not spec or f.get("spec", spec) == spec]
     fails = sum(1 for f in reviews if f["verdict"] == "FAIL")
     last = reviews[-1] if reviews else None
 
@@ -213,49 +261,88 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         else:
             c.cands.append((rank, Action(kind, p.id, reason, data)))
 
-    def repair(kind: str) -> None:
+    def repair(kind: str, **extra) -> None:
         n = len(c.marks(pr, "repair", pr=p.id, attempt=a, kind=kind))
-        candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head}, over=n >= limit)
+        candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head, **extra}, over=n >= limit)
+
+    if pol.local_ci and pr.mergeable is False:
+        repair("conflict")
+        return
 
     if last is None or (last["verdict"] == "FAIL" and fails <= limit and last.get("sha") != head):
         candidate(1, "review", "no decision for this head", {"sha": head})
+        return
     elif last["verdict"] == "FAIL":
         candidate(0, "repair", "repair review", {"kind": "review", "sha": head}, over=fails > limit)
-    elif pr.mergeable is False:
+        return
+    if pr.mergeable is False:
         repair("conflict")
     elif pr.mergeable is None:
         return
-    elif pr.ci_state in ("failure", "error"):
+    elif pol.local_ci and c.local.local_ci.get(p.id) == "failure":
+        repair("ci", local=True)
+    elif pol.local_ci and c.local.local_ci.get(p.id) != "success":
+        c.plain.append(Action("check_ci", p.id, "local CI required for this merge candidate"))
+    elif pol.require_ci and pr.ci_state in ("failure", "error"):
         if c.snap.main_ci in ("failure", "error") and not p.main_fix:
             return                      # a red main fails every PR's CI: only its fix repairs; the rest wait for green
         repair("ci")
-    elif pr.ci_state in ("pending", ""):
+    elif pol.require_ci and pr.ci_state in ("pending", ""):
         if c.snap.now - pr.ci_since > c.policy.ci_stuck_minutes * 60:
             if not c.marks(pr, "refire", sha=head):
                 c.plain.append(Action("refire_ci", p.id, "CI pending too long", {"sha": head}))
             else:
-                text = f"计划 PR {p.id} 的 CI 重触发后仍然卡住，请检查 runner。"
+                text = f"CI for plan PR {p.id} is still stuck after a rerun. Check the runner."
                 c.plain.append(Action("notify", p.id, "CI still stuck after refire",
                                       {"key": f"ci-stuck:{p.id}:{head[:12]}", "text": text}))
-    elif pr.ci_state == "success":
-        if c.snap.main_ci in ("failure", "error") and not p.main_fix:
-            text = f"{p.repo} 的主干 CI 为红色，计划 PR {p.id} 暂缓合并。"
-            c.plain.append(Action("notify", p.id, "main is red, merge held",
-                                  {"key": f"main-red:{p.repo}", "text": text}))
-        elif p.id not in c.local.merge_held:
-            c.plain.append(Action("merge", p.id, "decision holds, CI green", {"sha": head}))
+    elif not pol.require_ci or pr.ci_state == "success":
+        _merge_gate(c, p, pr)
+
+
+def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
+    """A passing decision holds and CI is green or not required: the platform's own rules have the last word."""
+    head, short = pr.head_sha, pr.head_sha[:12]
+    if c.policy.require_ci and c.snap.main_ci in ("failure", "error") and not p.main_fix:
+        text = f"CI is failing on the default branch of {p.repo}. The merge for plan PR {p.id} is on hold."
+        c.plain.append(Action("notify", p.id, "main is red, merge held", {"key": f"main-red:{p.repo}", "text": text}))
+    elif pr.merge_state == "behind":    # the rules want the branch up to date with its base: merge it in and check CI
+        n = len(c.marks(pr, "repair", pr=p.id, attempt=p.attempt, kind="conflict"))
+        if n >= c.policy.max_repairs or c.failed(p, ("implementer", "reviewer")):
+            c.triage.append(p)
+        else:
+            c.cands.append((0, Action("repair", p.id, "repair conflict (behind base)",
+                                      {"kind": "conflict", "sha": head})))
+    elif pr.merge_state == "unknown":
+        return                          # GitHub is still computing the merge state
+    elif pr.needs_approval:
+        text = (f"Plan PR {p.id} (PR #{pr.number}) passed review. The repository requires approval "
+                "from an eligible account before merging.")
+        c.plain.append(Action("notify", p.id, "waiting for an approving review",
+                              {"key": f"approval:{p.id}:{short}", "text": text}))
+    elif pr.merge_state and pr.merge_state not in ("clean", "unstable", "has_hooks"):
+        text = (f"Plan PR {p.id} (PR #{pr.number}) passed review. Repository rules ({pr.merge_state}) "
+                "are holding the merge.")
+        c.plain.append(Action("notify", p.id, "repository rules not satisfied",
+                              {"key": f"rules:{p.id}:{short}:{pr.merge_state}", "text": text}))
+    elif not c.policy.auto_merge:
+        text = (f"Plan PR {p.id} (PR #{pr.number}) passed review. Automatic merging is disabled for {p.repo}. "
+                "Merge it manually.")
+        c.plain.append(Action("notify", p.id, "auto-merge not allowed for the repository",
+                              {"key": f"manual-merge:{p.id}:{short}", "text": text}))
+    elif p.id not in c.local.merge_held:
+        c.plain.append(Action("merge", p.id, "decision holds, CI green", {"sha": head}))
 
 
 # ---- slots ----------------------------------------------------------------------------------------------------
 
 def _slots(c: _Ctx) -> List[Action]:
-    if c.plan is None or c.paused:
+    if c.plan is None:
         return []
     slots = c.plan.parallel - sum(1 for k in c.running if k.startswith(("impl:", "review:")))
     out = [a for _, a in sorted(c.cands, key=lambda t: t[0])][:max(slots, 0)]
     slots -= len(out)
     flying = [q for q in c.plan.prs if not c.done(q) and c.in_flight(q)]
-    for p in c.starts:
+    for p, claim in c.starts:
         if slots <= 0:
             break
         if p.branch in c.local.peer_branches or _overlap(c.files(p), c.local.peer_files):
@@ -263,7 +350,8 @@ def _slots(c: _Ctx) -> List[Action]:
         if any(q.id != p.id and ((p.group and q.group == p.group) or _overlap(c.files(p), c.files(q)))
                for q in flying):
             continue
-        out.append(Action("start_impl", p.id, "ready: dependencies done, group and files free"))
+        out.append(Action("start_impl", p.id, "ready: dependencies done, group and files free",
+                          {"claim": claim} if claim else {}))
         flying.append(p)
         slots -= 1
     return out
