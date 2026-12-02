@@ -33,7 +33,7 @@ _REQUIRED = {"gitea": ("gitea_url", "secrets_file", "operator"),
 _GITHUB_DEFAULTS = {"api_url": "https://api.github.com", "git_url": "https://github.com", "spec_branch": "main",
                     "merge_method": "squash", "repos": {}}
 MERGE_METHODS = ("squash", "merge", "rebase")
-_REPO_KEYS = {"auto_merge", "ci", "merge_method", "verify", "spec_repo", "spec_branch", "spec_dir", "review_guide"}
+_REPO_KEYS = {"auto_merge", "ci", "merge_method", "verify", "spec_repo", "spec_branch", "spec_dir", "review_guide", "seed_review_gate"}
 _SPEC_KEYS = ("spec_repo", "spec_branch", "spec_dir")
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _DIR_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -147,7 +147,7 @@ def _check_repos(name: str, repos: Any, kind: str = "github") -> None:
             raise ProfileError(f"{where}.spec_branch must be a branch name")
         if "spec_dir" in rs:
             _check_dir(f"{where}.spec_dir", rs["spec_dir"])           # validated here, normalised by spec_of
-        for key in ("auto_merge", "ci"):
+        for key in ("auto_merge", "ci", "seed_review_gate"):
             if key in rs and not isinstance(rs[key], bool):
                 raise ProfileError(f"{where}.{key} must be true or false")
         if "merge_method" in rs and rs["merge_method"] not in MERGE_METHODS:

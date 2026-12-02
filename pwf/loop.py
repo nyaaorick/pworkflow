@@ -771,6 +771,8 @@ class Loop:
 
     def seed_project_gate(self, p: PlanPR, checkout: Path, base: str) -> bool:
         """A collision goes through the existing worker question path without modifying author files."""
+        if not profiles.repo_settings(self.cfg, p.repo).get("seed_review_gate", True):
+            return False
         try:
             return self.ctx.work.seed_project_review(p.repo, checkout, base, reviewflow.DEFAULT_GATE.read_bytes(),
                                                      self.prdir(p.id) / "seed-review-head")
@@ -842,6 +844,10 @@ class Loop:
                     conclusion = (f"The tree is unchanged since the failed review at `{old}`. "
                                   "The previous blockers remain open.\n\n### Blockers\n"
                                   + previous["findings"] + "\n")
+                    (self.prdir(p.id) / "question.md").write_text(
+                        f"PR #{pr.number}: repair head {pr.head_sha} has the same tree as failed head {old}. "
+                        f"Inspect the repair and runner commits before another repair.\n{previous['findings']}",
+                        encoding="utf-8")
                     self.priv.publish_review(p.repo, pr.number, p.issues, p.id, pr.head_sha, "FAIL", p.attempt,
                                              conclusion, spec=ctx["spec_sha"], reviewed=old)
                     return

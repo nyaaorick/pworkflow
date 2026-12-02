@@ -189,8 +189,8 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
 
 
 def _question_rule(ctx: Dict[str, Any], stop: str) -> str:
-    return (f"If a question about the goal itself blocks the work, write {ctx['rundir']}/question.md "
-            f"(the question, why it blocks, the options you see) and {stop}. "
+    return (f"If the goal is unclear, a review finding contradicts the accepted scope, or the runner undoes a verified repair, write {ctx['rundir']}/question.md "
+            f"(the blocker, the evidence including relevant commits, and the decision needed from the manager) and {stop}. "
             "A question about the path is yours: decide it, and note the decision in pr.md.")
 
 
