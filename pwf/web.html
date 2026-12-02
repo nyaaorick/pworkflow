@@ -2,7 +2,7 @@
 <!-- pworkflow status panel. The topology view is a vanilla-JS port of the TreeView of Noodle
      (MIT License, Copyright (c) 2026 Lauren Tan): same d3 tree layout, zoom/pan, node cards, colours and link curves. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>pworkflow</title>
+<title>pworkflow</title><link rel="icon" href="data:,">
 <style>
 :root{--color-bg-depth:#0a0a0a;--color-bg-surface:#111;--color-border-subtle:#222;--color-border-active:#333;--color-text-primary:#e5e5e5;--color-text-secondary:#888;--color-text-tertiary:#777;--color-accent:#f5c518;--color-accent-dim:rgba(245,197,24,.12);--color-green:#4ade80;--color-red:#f87171;--font-mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
 *,*::before,*::after{box-sizing:border-box;border-radius:0}
@@ -16,20 +16,21 @@ button{font:inherit;font-size:12px;padding:3px 12px;cursor:pointer;color:var(--c
 aside{width:360px;overflow:auto;padding:4px 16px 16px;font-size:12px;border-left:1px solid var(--color-border-subtle)}
 h3{font-size:13px;margin:12px 0 6px}h4{margin:12px 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--color-text-tertiary)}dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0}dt{color:var(--color-text-secondary)}dd{margin:0;overflow-wrap:anywhere}ul{margin:0;padding-left:16px}.dim{color:var(--color-text-tertiary);margin:0}
 pre.log{margin:0;max-height:260px;overflow:auto;padding:6px;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;background:#070707}
-@keyframes pulse-dot{0%,100%{opacity:.3}50%{opacity:1}}@keyframes tree-fade-in{from{opacity:0}}@keyframes edge-flow{to{stroke-dashoffset:-16}}
-.tree-node-card{font-family:var(--font-mono);font-size:10px;line-height:1.3;background:#252525;border:1px solid;padding:6px 8px;width:100px;height:80px;box-sizing:border-box;color:#e5e5e5;display:flex;flex-direction:column;gap:2px;overflow:hidden}
-foreignObject.node.node-clickable .tree-node-card{cursor:pointer;transition:border-color .15s cubic-bezier(.16,1,.3,1),transform .12s cubic-bezier(.16,1,.3,1),box-shadow .12s cubic-bezier(.16,1,.3,1)}foreignObject.node.node-clickable .tree-node-card:hover,foreignObject.node.node-sel .tree-node-card{border-color:var(--color-accent)!important}
-foreignObject.node.node-clickable .tree-node-card:hover{transform:translateY(-1px);box-shadow:0 2px 8px rgba(0,0,0,.3)}
-.tree-node-header{display:flex;align-items:center;gap:4px;margin-bottom:1px}.tree-node-dot{display:inline-block;width:6px;height:6px;flex-shrink:0;border-radius:50%}
-.tree-node-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:10px;text-transform:uppercase;letter-spacing:.3px}.tree-node-status{font-size:9px;text-transform:uppercase;letter-spacing:.3px;opacity:.85}
-.tree-node-detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px;opacity:.7}.tree-node-cost{font-size:9px;color:var(--color-accent);margin-top:auto}
+@keyframes pulse-dot{0%,100%{opacity:.3}50%{opacity:1}}@keyframes edge-flow{to{stroke-dashoffset:-16}}
+.tree-node{cursor:pointer}.tree-node-card{fill:#252525;stroke:#444;transition:stroke .15s ease}
+.tree-node.node-active .tree-node-card,.tree-node:hover .tree-node-card,.tree-node:focus-visible .tree-node-card,.tree-node.node-sel .tree-node-card{stroke:var(--color-accent)}
+.tree-node text{font-family:var(--font-mono);font-size:9px;fill:var(--color-text-primary);pointer-events:none}
+.tree-node .tree-node-name{font-weight:600;font-size:10px;letter-spacing:.3px}.tree-node .tree-node-status{letter-spacing:.3px;fill:#c3c3c3}
+.tree-node .tree-node-detail{fill:#a4a4a4}.tree-node .tree-node-cost{fill:var(--color-accent)}
 .tree-zoom-controls{position:absolute;bottom:16px;right:16px;display:flex;flex-direction:column;gap:2px}.tree-zoom-controls button{width:32px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;color:var(--color-text-secondary);border:1px solid var(--color-border-subtle);backdrop-filter:blur(4px);transition:all .12s cubic-bezier(.16,1,.3,1)}
 .tree-zoom-controls button:hover{color:var(--color-text-primary)}.tree-zoom-controls button:active{transform:scale(.92)}
-.tree-node-card.node-active{box-shadow:0 0 6px var(--color-accent-dim)}.tree-node-dot-active{animation:pulse-dot 1.5s ease-in-out infinite}.tree-enter{animation:tree-fade-in .25s cubic-bezier(.16,1,.3,1) both}
+.tree-node-dot-active{animation:pulse-dot 1.5s ease-in-out infinite}
 .edge-active{stroke-dasharray:8 8;animation:edge-flow .8s linear infinite;filter:drop-shadow(0 0 2px var(--color-accent-dim))}
+#roles{padding:4px 16px 10px;border-bottom:1px solid var(--color-border-subtle);font-size:12px}#roles table{border-collapse:collapse}#roles td{padding:3px 8px 3px 0;vertical-align:middle}
+#roles select,#roles input{font:inherit;font-size:12px;padding:3px 6px;color:var(--color-text-primary);background:var(--color-bg-surface);border:1px solid var(--color-border-active)}#roles input{width:210px}#roles .ok{color:var(--color-green)}#roles .err{color:var(--color-red)}
 .overflow-tooltip{position:fixed;padding:4px 8px;background:var(--color-bg-surface);border:1px solid var(--color-border-active);font-size:11px;font-weight:600;letter-spacing:.3px;white-space:nowrap;z-index:9999;pointer-events:none}
 </style></head><body>
-<header><div class="bar"><h1 id="title">pworkflow</h1><span id="chips" class="bar"></span><span style="flex:1"></span><button id="ctl" disabled>Pause</button></div><pre id="feed"></pre></header>
+<header><div class="bar"><h1 id="title">pworkflow</h1><span id="chips" class="bar"></span><span style="flex:1"></span><button id="rolesbtn" title="CLI, model and effort of each session role">Roles</button><button id="ctl" disabled title="Pause intake: no new claims; claimed work goes on">Pause intake</button></div><pre id="feed"></pre></header><section id="roles" hidden></section>
 <main><div id="topo"><svg id="svg"></svg><div id="hint"></div><div class="tree-zoom-controls">
   <button id="zin" title="Zoom in"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5v14"/></svg></button>
   <button id="zout" title="Zoom out"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button>
@@ -40,9 +41,10 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
 const dur = s => s < 90 ? s + "s" : s < 5400 ? Math.round(s / 60) + "m" : (s / 3600).toFixed(1) + "h";
 const NODE_WIDTH = 100, NODE_HEIGHT = 90, NODE_HORIZONTAL_GAP = 15, NODE_VERTICAL_GAP = 100;
+const NODE_TEXT_X = -NODE_WIDTH / 2 + 9, NODE_TOP = -NODE_HEIGHT / 2, NODE_TEXT_WIDTH = NODE_WIDTH - 18;
 const statusDotColors = {active: "var(--color-accent)", running: "var(--color-green)", completed: "var(--color-green)", failed: "var(--color-red)", pending: "#555", paused: "var(--color-accent)"};
 const PHASE = {implementing: "active", repairing: "active", reviewing: "active", merged: "completed", closed: "failed", "in review decision": "paused", waiting: "pending", "no PR": "pending"};
-let S = null, sel = ["chain", ""], zoomBehavior = null, savedTransform = null;
+let S = null, sel = ["chain", ""], zoomBehavior = null, userMoved = false, fittedShape = "";
 // chain root -> plan PRs (each under its first `after`) -> running sessions; later `after`s come back as extra links
 function toTree(S) {
   const c = S.chain, node = {}, up = {};
@@ -62,16 +64,36 @@ function toTree(S) {
     currentAction: s.model || s.cli, cost: dur(s.elapsed), sel: ["session", s.key]}));
   return root;
 }
-function nodeHTML(data) {
-  const isActive = data.status === "active" || data.status === "running";
-  const borderColor = isActive ? "var(--color-accent)" : "#444", dotColor = statusDotColors[data.status] ?? "var(--color-border-subtle)";
-  const detail = data.currentAction ? `<div class="tree-node-detail">${esc(data.currentAction)}</div>` : "";
-  const cost = data.cost !== undefined ? `<div class="tree-node-cost">${esc(data.cost)}</div>` : "";
-  return `<div xmlns="http://www.w3.org/1999/xhtml" class="tree-node-card${isActive ? " node-active" : ""}" style="border-color:${borderColor}"><div class="tree-node-header"><span class="tree-node-dot${isActive ? " tree-node-dot-active" : ""}" style="background:${dotColor}"></span><span class="tree-node-name">${esc(data.name)}</span></div><div class="tree-node-status">${esc(data.label)}</div>${detail}${cost}</div>`;
+function fitNodeText(el, value, width) {
+  if (el.dataset.fullText === value) return;
+  el.dataset.fullText = value;
+  el.textContent = value;
+  if (el.getComputedTextLength() <= width) return;
+  const chars = Array.from(value);
+  let low = 0, high = chars.length;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    el.textContent = chars.slice(0, count).join("") + "…";
+    if (el.getComputedTextLength() <= width) low = count;
+    else high = count - 1;
+  }
+  el.textContent = chars.slice(0, low).join("") + "…";
 }
-const nodeKey = d => d.ancestors().reverse().map(a => a.data.name).join("/");
-const edgePath = d => { const s = d.source, t = d.target; return `M${s.x},${s.y}C${s.x},${(s.y + t.y) / 2} ${t.x},${(s.y + t.y) / 2} ${t.x},${t.y}`; };
-const isEdgeActive = d => !d.extra && (d.target.data.status === "active" || d.target.data.status === "running");
+const nodeKey = d => JSON.stringify(d.data.sel);
+const nodePosition = d => `translate(${d.x},${d.y})`;
+const activeNode = d => d.data.status === "active" || d.data.status === "running";
+function edgePath({source, target}) {
+  if (source.y === target.y) {
+    const halfWidth = Math.sign(target.x - source.x) * NODE_WIDTH / 2;
+    const start = source.x + halfWidth, end = target.x - halfWidth;
+    const mid = (start + end) / 2, y = source.y;
+    return `M${start},${y}C${mid},${y} ${mid},${y} ${end},${y}`;
+  }
+  const halfHeight = Math.sign(target.y - source.y) * NODE_HEIGHT / 2;
+  const start = source.y + halfHeight, end = target.y - halfHeight, mid = (start + end) / 2;
+  return `M${source.x},${start}C${source.x},${mid} ${target.x},${mid} ${target.x},${end}`;
+}
+const isEdgeActive = d => !d.extra && activeNode(d.target);
 const clearTreeTooltips = () => document.querySelectorAll("[data-tree-tooltip]").forEach(el => el.remove());
 
 function renderTree(svgEl) {
@@ -84,36 +106,58 @@ function renderTree(svgEl) {
     g = svg.append("g").attr("class", "tree-content");
     const width = svgEl.clientWidth || 800, height = svgEl.clientHeight || 600;
     zoomBehavior = createZoom().scaleExtent([0.2, 3]).extent([[0, 0], [width, height]])
-      .on("zoom", event => { g.attr("transform", event.transform.toString()); savedTransform = event.transform; });
+      .on("zoom", event => { g.attr("transform", event.transform.toString()); if (event.sourceEvent) userMoved = true; });
     svg.call(zoomBehavior);
-    // Noodle centres the root; this tree is wider than the screen, so the first view fits the whole tree instead.
+  }
+  // Noodle centres the root; this tree is wider than the screen, so the view fits the whole tree instead, again each
+  // time its shape changes (the plan arrives after the first draw), until the user zooms or pans.
+  const shape = rootNode.descendants().map(nodeKey).join();
+  if (!userMoved && shape !== fittedShape) {
+    fittedShape = shape;
+    const width = svgEl.clientWidth || 800, height = svgEl.clientHeight || 600;
     const xs = rootNode.descendants().map(d => d.x), ys = rootNode.descendants().map(d => d.y);
     const x0 = Math.min(...xs) - NODE_WIDTH, x1 = Math.max(...xs) + NODE_WIDTH, y1 = Math.max(...ys) + NODE_HEIGHT;
     const k = Math.max(0.2, Math.min(1, width / (x1 - x0), (height - 40) / (y1 + NODE_HEIGHT)));
-    svg.call(zoomBehavior.transform, savedTransform || zoomIdentity.translate(width / 2 - k * (x0 + x1) / 2, 20 + k * NODE_HEIGHT).scale(k));
+    svg.call(zoomBehavior.transform, zoomIdentity.translate(width / 2 - k * (x0 + x1) / 2, 20 + k * NODE_HEIGHT).scale(k));
   }
   let edgeGroup = g.select("g.tree-edges"), nodeGroup = g.select("g.tree-nodes");   // nodes render above edges
   if (edgeGroup.empty()) edgeGroup = g.append("g").attr("class", "tree-edges");
   if (nodeGroup.empty()) nodeGroup = g.append("g").attr("class", "tree-nodes");
   const at = Object.fromEntries(rootNode.descendants().filter(d => d.data.id).map(d => [d.data.id, d]));
   const extra = S.prs.flatMap(p => p.after.slice(1).map(a => ({source: at[a], target: at[p.id], extra: true}))).filter(l => l.source && l.target);
-  edgeGroup.selectAll("path.link").data(rootNode.links().concat(extra))
+  edgeGroup.selectAll("path.link").data(rootNode.links().concat(extra), d => `${nodeKey(d.source)}>${nodeKey(d.target)}`)
     .join(
-      enter => enter.append("path").attr("class", "link tree-enter").attr("fill", "none").attr("stroke-width", 1.5).attr("d", edgePath),
+      enter => enter.append("path").attr("class", "link").attr("fill", "none").attr("stroke-width", 1.5).attr("d", edgePath),
       update => update.call(s => s.transition().duration(300).ease(easeCubicOut).attr("d", edgePath)),
       exit => exit.transition().duration(200).style("opacity", 0).remove())
     .classed("edge-active", isEdgeActive)
     .attr("stroke", d => isEdgeActive(d) ? "var(--color-accent)" : "#555")
     .attr("stroke-dasharray", d => d.extra ? "2 5" : d.target.data.status === "pending" ? "4 4" : "none");
-  const nodes = nodeGroup.selectAll(".node").data(rootNode.descendants(), nodeKey)
+  const nodes = nodeGroup.selectAll(".tree-node").data(rootNode.descendants(), nodeKey)
     .join(
-      enter => enter.append("foreignObject").attr("class", "node tree-enter").attr("width", NODE_WIDTH).attr("height", NODE_HEIGHT)
-        .attr("overflow", "visible").attr("x", d => d.x - NODE_WIDTH / 2).attr("y", d => d.y - NODE_HEIGHT / 2),
+      enter => {
+        const groups = enter.append("g").attr("class", "tree-node").attr("transform", nodePosition)
+          .attr("tabindex", 0).attr("role", "button");
+        groups.append("rect").attr("class", "tree-node-card").attr("x", -NODE_WIDTH / 2).attr("y", NODE_TOP)
+          .attr("width", NODE_WIDTH).attr("height", NODE_HEIGHT);
+        groups.append("circle").attr("class", "tree-node-dot").attr("cx", NODE_TEXT_X + 3).attr("cy", NODE_TOP + 11).attr("r", 3);
+        groups.append("text").attr("class", "tree-node-name").attr("x", NODE_TEXT_X + 10).attr("y", NODE_TOP + 15);
+        groups.append("text").attr("class", "tree-node-status");
+        groups.append("text").attr("class", "tree-node-detail").attr("x", NODE_TEXT_X);
+        groups.append("text").attr("class", "tree-node-cost").attr("x", NODE_TEXT_X).attr("y", NODE_TOP + NODE_HEIGHT - 8);
+        return groups;
+      },
       update => update,
       exit => exit.transition().duration(200).style("opacity", 0).remove());
-  nodes.transition().duration(300).ease(easeCubicOut).attr("x", d => d.x - NODE_WIDTH / 2).attr("y", d => d.y - NODE_HEIGHT / 2);
-  nodes.classed("node-clickable", true).classed("node-sel", d => d.data.sel.join() === sel.join())
-    .on("click", (_, d) => { sel = d.data.sel; draw(); })
+  nodes.transition().duration(300).ease(easeCubicOut).attr("transform", nodePosition);
+  const selected = d => d.data.sel.join() === sel.join();
+  const selectNode = (_, d) => { sel = d.data.sel; draw(); };
+  nodes.classed("node-active", activeNode).classed("node-sel", selected)
+    .attr("aria-label", d => `${d.data.name}, ${d.data.label}`).attr("aria-pressed", selected)
+    .on("click", selectNode)
+    .on("keydown", (event, d) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectNode(event, d); }
+    })
     .on("mouseenter", function (_event, d) {
       clearTreeTooltips();
       const rect = this.getBoundingClientRect(), tip = Object.assign(document.createElement("div"), {className: "overflow-tooltip", textContent: d.data.name});
@@ -122,9 +166,20 @@ function renderTree(svgEl) {
       document.body.append(tip);
     })
     .on("mouseleave", clearTreeTooltips)
-    .each(function (d) { const html = nodeHTML(d.data); if (this.__html !== html) this.innerHTML = this.__html = html; });
+    .each(function (d) {
+      const node = select(this), data = d.data;
+      const lines = data.label === "in review decision" ? ["IN REVIEW", "DECISION"] : [data.label.toUpperCase()];
+      node.select(".tree-node-dot").attr("fill", statusDotColors[data.status] ?? "var(--color-border-subtle)")
+        .classed("tree-node-dot-active", activeNode(d));
+      fitNodeText(node.select(".tree-node-name").node(), data.name.toUpperCase(), NODE_TEXT_WIDTH - 10);
+      node.select(".tree-node-status").selectAll("tspan").data(lines).join("tspan")
+        .attr("x", NODE_TEXT_X).attr("y", (_, i) => NODE_TOP + 29 + 12 * i).text(line => line);
+      fitNodeText(node.select(".tree-node-detail").attr("y", NODE_TOP + 29 + 12 * lines.length).node(),
+        data.currentAction || "", NODE_TEXT_WIDTH);
+      fitNodeText(node.select(".tree-node-cost").node(), data.cost || "", NODE_TEXT_WIDTH);
+    });
 }
-const zoomBy = k => d3.select($("svg")).transition().duration(200).call(zoomBehavior.scaleBy, k);
+const zoomBy = k => { userMoved = true; d3.select($("svg")).transition().duration(200).call(zoomBehavior.scaleBy, k); };
 $("zin").onclick = () => zoomBehavior && zoomBy(1.4);
 $("zout").onclick = () => zoomBehavior && zoomBy(1 / 1.4);
 const chip = (t, cls) => t ? `<span class="chip ${cls || ""}">${esc(t)}</span>` : "";
@@ -133,13 +188,14 @@ const kv = rows => `<dl>${rows.filter(r => r[1] != null && r[1] !== "").map(([k,
 const logs = list => list.map(s => `<h4>${esc(s.key)} · ${esc(s.model || s.cli)} · ${dur(s.elapsed)}</h4><pre class="log">${esc(s.tail.join("\n")) || "(no output yet)"}</pre>`).join("");
 
 function drawHeader() {
-  const c = S.chain, g = S.gitea, p = S.plan;
+  const c = S.chain, g = S.gitea, p = S.plan, pf = S.profile, forge = pf.platform === "github" ? "github" : "gitea";
   $("title").textContent = `#${c.number} ${c.title}`;
-  $("chips").innerHTML = chip(c.status, {running: "on", paused: "warn", stopped: "bad"}[c.status])
+  $("chips").innerHTML = chip(c.status, {running: "on", paused: "warn", stopped: "bad", loading: "warn"}[c.status])
     + chip(c.shadow == null ? "" : c.shadow ? "shadow" : "live", c.shadow ? "warn" : "")
     + (p ? chip(`plan v${p.v} ${p.basis} · parallel ${p.parallel}`, p.basis === "stale" ? "warn" : "") : chip("no plan"))
-    + (g.error ? chip("gitea: " + g.error.slice(0, 70), "bad") : chip(g.loaded ? `gitea ${dur(Math.max(0, Math.round(S.now - g.at)))} ago` : "gitea loading"));
-  Object.assign($("ctl"), {textContent: c.paused ? "Resume" : "Pause", disabled: !g.loaded});
+    + (g.error ? chip("forge: " + g.error.slice(0, 70), "bad") : chip(g.loaded ? `${forge} ${dur(Math.max(0, Math.round(S.now - g.at)))} ago` : `${forge} loading`))
+    + chip(pf.chain) + (S.roles && S.roles.pending ? chip("roles: restart pwf run to apply", "warn") : "");
+  Object.assign($("ctl"), {textContent: c.paused ? "Resume intake" : "Pause intake", disabled: !g.loaded});
   Object.assign($("feed"), {textContent: S.log.join("\n")}).scrollTop = 1e9;
 }
 function drawPanel() {
@@ -172,6 +228,52 @@ function draw() {
 async function poll() {
   try { S = await (await fetch("/api/state")).json(); draw(); } catch (e) { $("chips").innerHTML = chip("panel: " + e.message, "bad"); }
 }
+// Roles box: drawn when opened and after a save, never by the 5 s poll, so an edit in progress is not wiped.
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function drawRoles() {
+  const R = S.roles || {}, box = $("roles");
+  if (R.error || !R.roles) { box.innerHTML = `<h4>Roles</h4><p class="err">config.json: ${esc(R.error || "not loaded")}</p>`; return; }
+  const cliOf = n => R.clis.find(c => c.name === n) || {models: [], efforts: []};
+  const row = ([role, entries]) => {
+    const e = entries[0] || {cli: "", model: "", effort: ""}, rest = entries.slice(1).map(f => [f.cli, f.model].filter(Boolean).join(" "));
+    const opts = R.clis.map(c => `<option value="${esc(c.name)}"${c.name === e.cli ? " selected" : ""}${c.installed ? "" : " disabled"}>${esc(c.name)}${c.installed ? "" : " (not on PATH)"}</option>`).join("");
+    return `<tr data-role="${esc(role)}" data-effort="${esc(e.effort)}"><td>${esc(role)}</td><td><select name="cli" aria-label="${esc(role)} CLI">${opts}</select></td>`
+      + `<td><input name="model" list="models-${esc(role)}" value="${esc(e.model)}" placeholder="CLI default" aria-label="${esc(role)} model"><datalist id="models-${esc(role)}"></datalist></td>`
+      + `<td><select name="effort" aria-label="${esc(role)} effort"></select></td><td><button name="save">Save</button></td>`
+      + `<td class="dim" name="msg">${rest.length ? "then " + esc(rest.join(", ")) : ""}</td></tr>`;
+  };
+  const summary = rs => Object.entries(rs).map(([r, es]) => `${r} ${es[0] ? [es[0].cli, es[0].model || "-", es[0].effort || "-"].join("/") : "-"}`).join(", ");
+  box.innerHTML = `<h4>Roles · ${R.shared ? "shared by both profiles" : "this profile's own"}</h4><table>${Object.entries(R.roles).map(row).join("")}</table>`
+    + (R.pending ? `<p class="err">Saved, not yet applied: pwf run for this chain is still running with ${esc(summary(R.running))}. Restart it to apply.</p>` : "")
+    + `<p class="dim">Changes are read when pwf run starts. Restarting it stops only the loop: running sessions keep going on their CLI and are picked up again; later sessions use the new choice.</p>`;
+  box.querySelectorAll("tr[data-role]").forEach(tr => {
+    const q = n => tr.querySelector(`[name=${n}]`), dl = tr.querySelector("datalist");
+    const fill = effort => {
+      const c = cliOf(q("cli").value), list = c.efforts.length ? c.efforts : EFFORTS;
+      dl.innerHTML = c.models.map(m => `<option value="${esc(m)}">`).join("");
+      q("effort").innerHTML = ["", ...list, ...(effort && !list.includes(effort) ? [effort] : [])]
+        .map(x => `<option value="${esc(x)}"${x === effort ? " selected" : ""}>${x || "CLI default"}</option>`).join("");
+    };
+    fill(tr.dataset.effort);
+    q("cli").onchange = () => { q("model").value = cliOf(q("cli").value).models[0] || ""; fill(""); };
+    q("save").onclick = async () => {
+      q("save").disabled = true;
+      try {
+        const r = await fetch("/api/roles", {method: "POST", headers: {"X-PWF-Control": "1", "Content-Type": "application/json"},
+          body: JSON.stringify({role: tr.dataset.role, cli: q("cli").value, model: q("model").value.trim(), effort: q("effort").value})});
+        const out = await r.json();
+        if (!r.ok) throw new Error(out.error);
+        await poll(); drawRoles();
+        const msg = $("roles").querySelector(`tr[data-role="${tr.dataset.role}"] [name=msg]`);
+        if (msg) Object.assign(msg, {className: "ok", textContent: S.roles.running ? "saved · restart pwf run to apply" : "saved"});
+      } catch (e) { Object.assign(q("msg"), {className: "err", textContent: e.message}); q("save").disabled = false; }
+    };
+  });
+}
+// the graph area changes size: fit the tree again unless the user has zoomed or panned
+const refit = () => { fittedShape = ""; if (S && window.d3) renderTree($("svg")); };
+window.addEventListener("resize", refit);
+$("rolesbtn").onclick = () => { if (!S) return; const box = $("roles"); box.hidden = !box.hidden; if (!box.hidden) drawRoles(); refit(); };
 $("ctl").onclick = async () => {
   $("ctl").disabled = true;
   try {

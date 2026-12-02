@@ -124,9 +124,17 @@ class FingerprintTest(unittest.TestCase):
     def test_payload_shape(self) -> None:
         digest = hashlib.sha256(b"A\na").hexdigest()
         digest3 = hashlib.sha256(b"B\nb").hexdigest()
-        payload = ["Root", "rb", [[2, "open", ["x", "y"], digest], [3, "closed", [], digest3]]]
+        payload = ["Root", "rb", [[2, "open", ["pwf/managed", "x", "y"], digest], [3, "closed", [], digest3]]]
         want = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         self.assertEqual(fingerprint(self.root, self.kids), want)
+
+    def test_a_claim_is_no_change_but_a_hand_back_is(self) -> None:
+        base = fingerprint(self.root, self.kids)
+        self.kids[2].labels.append("pwf/managed")                       # intake claims #2
+        self.kids[2].comments = [Comment(9, "op", markers.fmt("taken", root=1, spec="s" * 40))]
+        self.assertEqual(fingerprint(self.root, self.kids), base)
+        self.kids[2].labels.remove("pwf/managed")                       # the user hands it back
+        self.assertNotEqual(fingerprint(self.root, self.kids), base)
 
     def test_stable_under_label_and_child_order(self) -> None:
         base = fingerprint(self.root, self.kids)
@@ -354,6 +362,30 @@ class MainRedTest(unittest.TestCase):
         t, forge = world(main_status=status_json("failure", UPD))
         add_pr(t, merge_sha="m1")
         self.assertFalse(snap(forge).main_red_after_ours)
+
+
+
+class FinalPrCacheTest(unittest.TestCase):
+    def test_a_merged_pr_with_its_retro_is_read_once(self) -> None:
+        t, forge = world()
+        retro = comment_json(30, "op", markers.fmt("retro", pr="P1"))
+        add_pr(t, merged=True, state="closed", merge_sha="mc", merged_at=UPD, comments=[retro])
+        cache: dict = {}
+        first = snap(forge, cache=cache)
+        reads = len(t.calls)
+        second = snap(forge, cache=cache)
+        self.assertTrue(first.prs["P1"].merged and second.prs["P1"].merged)
+        later = t.calls[reads:]
+        self.assertFalse(any("/pulls/" in c.path or c.path.endswith("/issues/7/comments") for c in later), later)
+
+    def test_without_its_retro_a_merged_pr_is_read_again(self) -> None:
+        t, forge = world()
+        add_pr(t, merged=True, state="closed", merge_sha="mc", merged_at=UPD)
+        cache: dict = {}
+        snap(forge, cache=cache)
+        reads = len(t.calls)
+        snap(forge, cache=cache)
+        self.assertTrue(any("/pulls/" in c.path for c in t.calls[reads:]))
 
 
 if __name__ == "__main__":

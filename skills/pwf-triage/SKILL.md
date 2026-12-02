@@ -5,7 +5,7 @@ description: Diagnose a pworkflow PR over its limits (`triage:<id>`), answer a w
 
 # pwf-triage
 
-Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` when insertions conflict. The automation already tried and failed, so a third identical attempt is the one wrong answer. Everything you write to Gitea is Simplified Chinese. Never ask the user to choose: take your first, most recommended option and record it with its reason (user 2026-11-25). Attention is only for what needs a person's action.
+Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` when insertions conflict. The automation already tried and failed, so a third identical attempt is the one wrong answer. Use the chain's language for all prose you publish. English is the default. Never ask the user to choose: take your first, most recommended option and record it with its reason (user 2026-11-25). Attention is only for what needs a person's action.
 
 ## 1. Diagnose before acting
 
@@ -35,9 +35,9 @@ The question text is in the snapshot's `questions`. Apply the goal-or-path test 
 
 The loop has already told the user; do not ask.
 
-1. Confirm it is ours. Read main's failing checks through api (first failing step, and the PR whose merge is main's head). A flaky job, a runner fault or someone else's change is not ours: plan no fix, leave a one-line Chinese comment on the root, and plan-put unchanged.
-2. Forward fix: child-new an Issue titled `修复主干：…` (the failing check, its first error, the merge that caused it; acceptance: that check passes on main with no unrelated change) and a plan PR first in plan order with `"main_fix": true` (only such PRs may merge while main is red), `files` of the break, and `notes` carrying the exact failing command and the cause. PRs in flight on the same files get `after` the fix.
-3. Count the plan PRs with `main_fix`. While one is planned or running you are not woken; you are woken again only when main is still red after it merged. After two failed fixes (merged with main still red, or in triage), plan a revert: child-new `回滚：…`, a plan PR with `"main_fix": true`, `notes` telling the worker to `git revert` the culprit merge (a new commit, never a rewrite) and run the failing check. Then reopen the culprit's Issues through api with a comment, so they are re-planned with the root cause in their acceptance.
+1. Confirm it is ours. Read main's failing checks through api (first failing step, and the PR whose merge is main's head). A flaky job, a runner fault or someone else's change is not ours: plan no fix, leave a one-line comment in the chain's language on the root, and plan-put unchanged.
+2. Forward fix: child-new an Issue titled `Fix main branch CI for …` (the failing check, its first error, the merge that caused it; acceptance: that check passes on main with no unrelated change) and a plan PR first in plan order with `"main_fix": true` (only such PRs may merge while main is red), `files` of the break, and `notes` carrying the exact failing command and the cause. PRs in flight on the same files get `after` the fix.
+3. Count the plan PRs with `main_fix`. While one is planned or running you are not woken; you are woken again only when main is still red after it merged. After two failed fixes (merged with main still red, or in triage), plan a revert: child-new `Revert …`, a plan PR with `"main_fix": true`, `notes` telling the worker to `git revert` the culprit merge (a new commit, never a rewrite) and run the failing check. Then reopen the culprit's Issues through api with a comment, so they are re-planned with the root cause in their acceptance.
 
 ## 5. Conflicting insertions
 

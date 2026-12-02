@@ -59,10 +59,10 @@ native "blocked by"; cross-repository dependencies are not used in phase 1 (§18
 
 | Item | Form |
 |---|---|
-| Chain root | A tracking-only parent Issue, title `【链ID】…`, label `pwf/chain`. Body: 目标 · 不做 · 验收 · 约束 (repositories, CLI preference). Blocked by all children. |
-| Child | An independently deliverable and testable outcome, title `【链ID-NN】…`, goal and observable acceptance, native dependencies on its predecessors. |
-| Start / pause | The user adds `pwf/go` / `pwf/pause` to the root. |
-| Take-over | The manager adds `pwf/managed`, assigns the Issue to the account pworkflow uses and comments 「由 pwf 接管」 with the root link. Removing the label hands the Issue back and stops its sessions. pworkflow acts only on `pwf/managed` Issues of its own chain. |
+| Chain root | A tracking-only parent Issue, title `【Chain ID】…`, label `pwf/chain`. The body covers the goal, scope, acceptance, and constraints. All children block the root. |
+| Child | An independently deliverable and testable outcome, title `【Chain ID-NN】…`, goal and observable acceptance, native dependencies on its predecessors. |
+| Start / pause | The user adds `pwf/go` / `pwf/pause` to the root. `pwf/pause` pauses intake only: no new claims; claimed work is still implemented, reviewed and merged (user 2026-11-29). |
+| Take-over (intake, §19) | A child is claimed when a plan PR delivering it starts: a free worker slot and every open native blocker of the child delivered by the same PR. The loop adds `pwf/managed`, assigns the operator and posts a claim comment with a `taken` marker naming the root, the profile and the Spec SHA read at that moment. An Issue is claimed once (the operator's first `taken` marker owns it). Removing the label hands the Issue back and stops its sessions. |
 | Skip | The user adds `pwf/skip` to a child. |
 | Memory | One Spec Issue labelled `pwf/memory` holds the lessons (§13). |
 | Needs the user | Only work no option avoids: credentials, an account, hardware or a person's action. pworkflow adds `pwf/attention` and records a local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.py` completely dropped 2026-11-26). Choices are never put to the user: the manager takes its most recommended option and records it (user 2026-11-25). Multi-platform verification is ignored for non-host platforms: verify and accept only on the current host platform, never raise `pwf/attention` for other platforms (user 2026-11-26). |
@@ -132,7 +132,7 @@ The manager plays the tech lead. It is the only AI that makes scheduling decisio
 **Authority.** On `pwf/managed` Issues the manager may redesign everything: split an Issue into several Issues or
 several PRs, deliver several Issues in one PR, close, rewrite bodies, narrow acceptance. Every change carries a comment
 saying what changed and why. An acceptance condition that cannot be verified moves to its own Issue and the original
-is narrowed. New Issues and PRs are written in Chinese (Spec v2.18h).
+is narrowed. New Issues and PRs use English by default.
 
 ## 8. Per-PR state machine
 
@@ -171,7 +171,7 @@ through the normal flow. The user is notified, not asked.
 - Three outcomes. **Pass**: acceptance `met`, blockers none. **Conditional pass**: acceptance `met`, blockers none, plus
   non-blocking findings; the PR merges on green CI like a pass. The reviewer lists each condition next to its report
   and the loop opens one Issue per condition (plan D3),
-  in Chinese, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
+  in the chain's language, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
   review never opens it twice. Those new Issues wake the manager, which re-plans and adds PRs. **Fail**: acceptance
   `unmet` or a blocker; the PR goes back for repair.
 - Each PR is reviewed once; later heads keep the decision once the required CI passes (Spec v2.18i). Findings found
@@ -195,9 +195,12 @@ through the normal flow. The user is notified, not asked.
   | `pwf-plan` | chain start, re-plan | Noodle `schedule` and `plan` (one plan at a time, shared foundations first, independent areas in parallel); pstack `multi-phase-plan`, `architect`, sequence-verifiable-units |
   | `pwf-retro` | PR merged | pstack `reflect` and `correct` (encode a lesson as a test or lint first); Noodle `reflect` and `meditate` (curating memory) |
   | `pwf-triage` | repeated failure, conflict two repairs did not fix, user insertion | pstack `autopilot-full` steps 4–5 (re-verify only what trunk changed; a third rebase goes back to be re-sequenced), `babysit`, `figure-it-out`; Noodle `oops` |
-- **Refresh.** An instance takes the latest Spec main when it has no running session and reads the skills from a
-  detached worktree of its own Spec clone at that sha; nothing is installed into company worktrees (plan D1). If it has not been idle for 24 hours while Spec main moved, it
-  stops starting new PRs until idle, then refreshes. The review request's `SPEC_SHA` records the version used.
+- **Refresh.** Every claim reads the profile's latest Spec (company: Spec main) and records its SHA on the claimed
+  Issue; that work (implementation, repairs, reviews) keeps that SHA across restarts and reads the skills from a
+  detached worktree of pworkflow's own Spec clone at it; nothing is installed into company worktrees (plan D1). The
+  manager, and work claimed before claims recorded a SHA, use the instance's Spec, refreshed while no session runs.
+  The 24-hour drain is gone: new claims always take the latest Spec (2026-11-29). The review request's `SPEC_SHA`
+  records the version used.
 - Every CLI gets the skill file paths in its prompt.
 - Spec changes made for pworkflow so far: v2.18i (Spec #478, PR #479: review once per PR, carried to later heads on
   green CI; unverifiable conditions move to their own Issue), v2.18j (Spec #480, PR #481: one PR may deliver and close
@@ -271,7 +274,7 @@ through the normal flow. The user is notified, not asked.
 ## 16. Pilot: the Agent Hub chain
 
 CalcStudio-Client #1124–#1138 (AH02–AH16) are open, unassigned and unlabelled; AH01 (#1123) is closed. The batch has no
-root Issue and its dependencies are only in body text ("## 前置与顺序"). The manager creates the root, converts the
+root Issue and its dependencies are only in body text. The manager creates the root, converts the
 dependencies to native ones and takes over the Issues. The leftover v1 worktree
 `project/repos/CalcStudio-Client-pworkflow-ah-wt` (branch `feat/1123-agent-hub-operations`, clean) awaits cleanup.
 
@@ -285,7 +288,7 @@ deduplicated local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.
 | # | Situation | Handling | |
 |---|---|---|---|
 | 1 | A chain root gets `pwf/go` | The instance starts and the manager plans (§7) | ✓ |
-| 2 | `pwf/pause` on the root | No new sessions; running ones finish their step; work resumes when the label goes | ◐ |
+| 2 | `pwf/pause` on the root | Intake paused: no new claims; claimed work goes on (implementation, review, repair, merge, the manager); new claims resume when the label goes (user 2026-11-29) | ✓ |
 | 3 | `pwf/go` removed or the root closed | Stop starting work and stop running sessions; open PRs and branches stay as they are | ✓ |
 | 4 | A user insertion (`pwf say`, the user's own `/pwf` comment) | Recorded on Gitea, then applied; may interrupt a session (§4, §7) | ✓ |
 | 5 | Two insertions contradict each other | Ask the user (§4) | ✓ |
@@ -319,7 +322,7 @@ deduplicated local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.
 
 | # | Situation | Handling | |
 |---|---|---|---|
-| 26 | The worker delivers | Push and open the PR in Chinese with the target's template | ✓ |
+| 26 | The worker delivers | Push and open the PR in the chain's language with the target's template | ✓ |
 | 27 | The worker exits with an error or without commits | A fresh session with the same brief; after two, triage | ◐ |
 | 28 | The worker hangs past the timeout | Stopped and replaced; after two, triage (§14) | ✓ |
 | 29 | The worker dies with uncommitted work | The next session resumes from the worktree as it was left | ◐ |
@@ -402,3 +405,65 @@ No question is open.
 | 2 | Labels and cross-repository dependencies | shijunyao has push on Client, Spec and AI, which Gitea accepts for creating labels; Client has no labels yet, so the instance creates the `pwf/*` labels on its first start. Issue dependencies are on in all three. Cross-repository dependencies are not needed in phase 1: such Issues get `pwf/attention` (situation 23). |
 | 3 | Dev-server port collisions in parallel Client worktrees | No change. Client CI tests bind free ports (31 `listen(0)`); only five manual smoke scripts fix port 5199 with `--strictPort`, and CI does not run them. Workers start dev servers on a free port; a collision is an environment fault (situation 33). |
 | 4 | Billing of headless `claude -p` | Signed in with the Claude plan, `claude -p` draws from the plan's 5-hour and weekly limits; Anthropic paused the separate-credit change on 2026-06-15 ([support article](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). Non-interactive runs do not pause at a limit; they fail. A run that fails on the usage limit is not a task failure: the instance waits until the reset time and resumes. |
+
+## 19. Profiles and intake (user 2026-11-29)
+
+**Profiles.** Two fixed profiles, chosen with `--profile`, `$PWF_PROFILE`, the chain's binding or the active profile
+(`pwf profile use`), in that order. The status panel displays the chain's bound profile.
+
+| | `company` | `personal` |
+|---|---|---|
+| Platform | Gitea (`forge.py`) | GitHub (`github.py`, REST API version 2026-03-10, conditional GETs) |
+| Config | top-level keys (unchanged), `profiles.company` may override | `profiles.personal` only; never inherits a company key |
+| Credentials | `secrets_file` → `gitea.token`; Git as before | `token_env` or `secrets_file` → `github.token`; Git through an askpass script with every credential helper disabled |
+| State | `run/`, `work/` (legacy layout kept for live chains) | `profiles/personal/{run,work}`; clones, worktrees and Spec trees keyed `<Owner>__<Repo>` |
+| Spec | `Calculation-Studio/Spec` main, for every repository | per chain, from its root's repository (`profiles.spec_of`): a directory of that repository itself (`spec_dir`, no `spec_repo`), or a Spec repository (`spec_repo` @ `spec_branch`, optionally its `spec_dir`); profile-wide or in `repos[<repo>]`; recorded in the chain's binding and kept |
+| Review | Spec `review.py`, once per PR, carried to later heads on green CI (Spec v2.18i) | local verification (`verify.py`: head, clean tree, `repos[<repo>].verify`) then an independent review; the report names the head and the Spec SHA; FAIL → repair; any new head → a new review |
+| CI | required | only where `repos[<repo>].ci` is true |
+| Merge | `gitea.py bot-review --merge` | only where `repos[<repo>].auto_merge` is true: re-read the PR, refuse a moved head or a `mergeable_state` other than clean/unstable/has_hooks, then `PUT …/merge` with `sha` = the reviewed head and `merge_method` (squash by default). Rules that want an approval: wait and notify once; pworkflow never approves its own PR or bypasses a rule. `behind` → a conflict repair (merge the base in) and a new review |
+
+A chain is bound to its profile when it first runs (`run/<chain>/profile.json`; company chains started earlier by their
+run lock). Switching the active profile never moves it: its LaunchAgent carries `--profile`, its manager sessions
+`PWF_PROFILE`, and a later `pwf status|run|web <chain>` resolves the binding. The same `Owner/Repo#N` on both
+platforms is two chains with separate run directories; a command on it then needs `--profile`.
+
+**One Spec per project (user 2026-11-29).** Company's Spec is a process Spec, the same for every repository. A
+personal Spec is often a project's own (its roadmap, contracts, rules), so a repository in `profiles.personal.repos`
+may name its own `spec_repo` and `spec_branch`. A chain takes the Spec of its root's repository, children in other
+repositories included: one chain, one Spec, so every claim and review of it records a SHA of the same repository.
+`profiles.for_chain` resolves it when the `Ctx` is made, and the binding records it on the first run (a binding from
+before gets it once); from then on the binding wins over the configuration, because the SHAs the chain has recorded
+are commits of that repository. Where the configuration has moved since, the run log and `pwf doctor` say so. The
+memory Issue stays the profile's (`memory_repo`). Company refuses the Spec keys.
+
+**A Spec kept in the repository (`spec_dir`, user 2026-11-29).** Most personal projects keep their Spec in their own
+`spec/`, beside the code. Then the Spec is (root repository, its branch, `spec/`) and its SHA is that repository's
+main when an Issue is claimed, so work claimed after a PR merged a change to `spec/` follows it, and work claimed
+before keeps the version it started under. The reviewer and the implementer read `work.spec_snapshot`: `spec/` and
+the root's AGENTS.md, CLAUDE.md and README.md at that commit, copied from Git's objects (no worktree, no code; an
+`export-ignore` attribute cannot drop a file; symbolic links and submodules are left out). A PR may change `spec/`,
+since recording a status or a decision there is ordinary work; it is reviewed against the copy at its claim, never
+its own edits, and the reviewer is told that a change to `spec/` stands only when an Issue asks for it or it records
+truthfully what the PR did, and that relaxing a rule the PR would otherwise break is a blocker. With no Spec
+repository there is no default for `memory_repo`: it must be named (the memory Issue's comments are as public as that
+repository). Company: `spec_dir` anywhere in its configuration is refused; its code path never reads it, so its
+prompts, Spec worktrees and bindings are what they were (checked byte for byte against the code before the change).
+
+Onboarding a personal project (the checklist, the token's permissions, Agent Heron as the worked example):
+[personal-onboarding.md](personal-onboarding.md).
+
+**Intake.** One rule on both platforms (`intake.py`). Claim states by the operator's `taken` markers and the label:
+free, legacy (ours but no Spec SHA recorded, or the label alone), ours, handed back (label removed), elsewhere (another
+root's marker came first). `state.decide` starts a plan PR whose Issues are not all claimed only when intake is open
+and their open blockers are delivered by that PR; `start_impl` carries the Issues and the loop claims them first,
+under a per-profile, per-repository lock, re-reading each Issue; all or nothing; after writing, the first marker
+decides even across machines. The fingerprint counts an unclaimed child as `pwf/managed`, so claims never wake the
+manager while a hand-back still does. Closing: `close_issues` re-reads every plan PR naming the Issue and closes it
+only when all have merged; the root closes when every child is closed.
+
+**Main red after our merge on GitHub.** API 2026-03-10 removed `merge_commit_sha` from pull requests, with no
+replacement field. The snapshot asks the other way round, only while main's CI is red:
+`GET /repos/{o}/{r}/commits/{main head}/pulls`, which for a commit on the default branch lists "the merged pull request
+that introduced the commit"; main's head is ours when that PR is one of the chain's merged plan PRs. This also covers
+a PR a person merged by hand. That a squash commit lists its PR follows from that wording; GitHub does not say so
+explicitly.
