@@ -37,7 +37,7 @@ class Privileged:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def publish_review(self, repo: str, pr_number: int, issues: List[int], plan_id: str, sha: str,
-                       verdict: str, attempt: int, conclusion_md: str, spec: str = "", body_revision: str = "") -> None:
+                       verdict: str, attempt: int, conclusion_md: str, spec: str = "") -> None:
         """Conclusion on each delivered Issue first, then on the PR with the marker (the marker is the commit point).
         `spec`: the Spec SHA the decision was made under."""
         conclusion_md = markers.inert(conclusion_md)
@@ -46,7 +46,7 @@ class Privileged:
         spec_note = f", Spec `{spec[:10]}`" if spec else ""
         head = f"**pworkflow review: {VERDICT_LABELS[verdict]}** (PR #{pr_number}, head `{sha[:10]}`{spec_note})\n\n"
         self._record("publish_review", repo=repo, pr=pr_number, plan_id=plan_id, sha=sha, verdict=verdict,
-                     **({"spec": spec} if spec else {}), **({"body": body_revision} if body_revision else {}))
+                     **({"spec": spec} if spec else {}))
         if self.shadow:
             return
         for n in issues:
@@ -54,16 +54,14 @@ class Privileged:
         fields = {"pr": plan_id, "sha": sha, "verdict": verdict, "attempt": attempt}
         if spec:
             fields["spec"] = spec
-        if body_revision:
-            fields["body"] = body_revision
         mark = markers.fmt("review", **fields)
         self.forge.comment(repo, pr_number, f"{mark}\n{head}{conclusion_md}")
 
     def merge(self, repo: str, pr_number: int, sha: str, conclusion_file: str = "",
-              title: str = "", body_revision: str = "") -> Tuple[bool, str]:
+              title: str = "", base_sha: str = "") -> Tuple[bool, str]:
         """Passing decision (and green CI where required) → merge. Company: gitea.py bot-review --merge."""
         if self.platform == "github":
-            return self._merge_github(repo, pr_number, sha, title, body_revision)
+            return self._merge_github(repo, pr_number, sha, title, base_sha)
         cmd = ["python3", "-I", self.cfg["gitea_py"], "bot-review", repo, str(pr_number), "--sha", sha,
                "--merge", "--language", "en", "--reason", "Gitea CI passed. Use the workflow's recorded review decision."]
         if conclusion_file:                       # gitea.py refuses a body whose #n Gitea would not link
@@ -79,7 +77,7 @@ class Privileged:
             return False, str(exc)
         return res.returncode == 0, (res.stdout + res.stderr)[-1500:]
 
-    def _merge_github(self, repo: str, pr_number: int, sha: str, title: str, body_revision: str) -> Tuple[bool, str]:
+    def _merge_github(self, repo: str, pr_number: int, sha: str, title: str, base_sha: str) -> Tuple[bool, str]:
         if not profiles.policy(self.cfg, repo)["auto_merge"]:      # the allow-list, checked again at the exit
             return False, f"{repo} is not allowed to auto-merge (repos[{repo!r}].auto_merge)"
         method = profiles.merge_method(self.cfg, repo)
@@ -97,11 +95,8 @@ class Privileged:
             return True, "already merged"
         if now.get("state") != "open":
             return False, f"PR #{pr_number} is {now.get('state')}"
-        if now["head"]["sha"] != sha:
-            return False, (f"{PENDING}head moved: reviewed {sha[:12]}, now {now['head']['sha'][:12]}; "
-                           "a new review is needed")
-        if markers.review_body(now.get("body") or "") != body_revision:
-            return False, f"{PENDING}PR body changed; a new review is needed"
+        if now["head"]["sha"] != sha or (base_sha and now["base"]["sha"] != base_sha):
+            return False, f"{PENDING}the merge candidate changed; local CI needs to verify it"
         if now.get("mergeable") is None or now.get("mergeable_state") in ("", "unknown"):
             return False, f"{PENDING}GitHub is still computing whether PR #{pr_number} can merge"
         if now.get("mergeable_state") not in MERGEABLE_STATES:

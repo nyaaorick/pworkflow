@@ -289,6 +289,9 @@ class Work:
             raise WorkError(done.args, done.stderr, done.returncode)
         return done.returncode == 0
 
+    def fast_forward(self, path, sha: str) -> None:
+        self._git(["merge", "--ff-only", "--", sha], path)
+
     def unpushed(self, path, branch: str) -> bool:
         """Local commits the remote branch lacks (and could take as a fast-forward)."""
         remote = f"refs/remotes/origin/{branch}"

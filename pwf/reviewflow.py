@@ -14,7 +14,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Sequence, Union
 
 SCRIPT = "skills/review/scripts/review.py"
 TITLE_MAX = 100
@@ -126,7 +126,7 @@ def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
 #
 # The personal Spec need not ship Spec's review skill, so pworkflow owns this schema. The request names the reviewed
 # head and Spec SHA; the report must repeat both, so a report is bound to exactly one PR head and one Spec version.
-# verify.json (written by verify.py before the reviewer starts) gates a PASS when the repository names commands.
+
 
 LOCAL_VERDICTS = ("PASS", "FAIL")
 LOCAL_REPORT_KEYS = {"head_sha", "spec_sha", "verdict", "summary", "blockers", "evidence"}
@@ -135,13 +135,11 @@ GUIDANCE = ("AGENTS.md", "CLAUDE.md", "README.md", "docs/collaboration/workflow.
 
 
 def local_request(issue: Union[str, Sequence[str]], spec_repo: str, spec_sha: str, acceptance: str, number: int,
-                  base_sha: str, head_sha: str, verify: Sequence[str], verify_timeout: float = 1800,
-                  spec_dir: str = "") -> Dict[str, Any]:
+                  base_sha: str, head_sha: str, spec_dir: str = "") -> Dict[str, Any]:
     if not head_sha or not spec_sha:
         raise ReviewInvalid("a local review needs the PR head and the Spec SHA")
     out = {"ISSUE": issue_ref(issue), "SPEC_REPO": spec_repo, "SPEC_SHA": spec_sha, "PR": int(number),
-           "BASE_SHA": base_sha, "HEAD_SHA": head_sha, "ACCEPTANCE": acceptance, "VERIFY": list(verify),
-           "VERIFY_TIMEOUT": verify_timeout, "PROFILE": "personal", "PURPOSE": "independent"}
+           "BASE_SHA": base_sha, "HEAD_SHA": head_sha, "ACCEPTANCE": acceptance, "PROFILE": "personal", "PURPOSE": "independent"}
     if spec_dir:
         out["SPEC_DIR"] = spec_dir
     return out
@@ -172,11 +170,8 @@ def _load(path: Any, what: str) -> Any:
         raise ReviewInvalid(f"{what} unreadable: {exc}") from None
 
 
-def conclude_local(request_path: Any, report_path: Any, verify_path: Any,
-                   expected_verify: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """Validate a local report against its request and the verification record. Returns {"verdict", "report",
-    "verify", "blockers"}; a PASS whose verification is not clean for the reviewed head, or did not run exactly the
-    configured commands (`expected_verify`, from the config, not from the review directory), becomes a FAIL."""
+def conclude_local(request_path: Any, report_path: Any) -> Dict[str, Any]:
+    """Validate the independent review for its requested head and Spec."""
     req, rep = _load(request_path, "request"), _load(report_path, "report")
     if not isinstance(rep, dict) or set(rep) != LOCAL_REPORT_KEYS:
         raise ReviewInvalid(f"report must have exactly the fields {sorted(LOCAL_REPORT_KEYS)}")
@@ -197,37 +192,15 @@ def conclude_local(request_path: Any, report_path: Any, verify_path: Any,
         raise ReviewInvalid("a FAIL needs at least one blocker")
     if rep["verdict"] == "PASS" and rep["blockers"]:
         raise ReviewInvalid("a PASS has no blockers")
-    blockers = list(rep["blockers"])
-    try:
-        ver = _load(verify_path, "verification record")
-    except ReviewInvalid as exc:
-        ver = {"ok": False, "error": str(exc)}
-    if not isinstance(ver, dict) or ver.get("head_sha") != req["HEAD_SHA"]:
-        blockers.append(f"Local verification did not run on the reviewed head `{str(req['HEAD_SHA'])[:12]}`")
-    elif ver.get("dirty"):
-        blockers.append("The worktree contained uncommitted changes during local verification")
-    else:
-        results = ver.get("results") or []
-        blockers += [f"Local verification command failed: `{r.get('command')}` (exit {r.get('exit_code')})"
-                     for r in results if r.get("exit_code") != 0]
-        ran = [r.get("command") for r in results]
-        if expected_verify is not None and ran != list(expected_verify):
-            blockers.append("The commands run during local verification did not match the configuration")
-        if ver.get("ok") is not True and not blockers:
-            blockers.append("The local verification record did not indicate success")
-    verdict = "PASS" if rep["verdict"] == "PASS" and not blockers else "FAIL"
-    return {"verdict": verdict, "report": rep, "verify": ver, "blockers": blockers}
+    return {"verdict": rep["verdict"], "report": rep, "blockers": rep["blockers"]}
 
 
 def local_markdown(request: Dict[str, Any], result: Dict[str, Any]) -> str:
-    rep, ver = result["report"], result["verify"] if isinstance(result.get("verify"), dict) else {}
+    rep = result["report"]
     lines = ["### Review result", "", f"- Verdict: {result['verdict']}",
              f"- Reviewed head: `{request['HEAD_SHA']}`",
              f"- Spec: `{request.get('SPEC_REPO', '')}` @ `{request['SPEC_SHA']}`",
-             "", rep["summary"].strip(), "", "### Local verification"]
-    results = ver.get("results") or []
-    lines += [f"- `{r.get('command')}`: exit {r.get('exit_code')} ({r.get('seconds')} s)" for r in results] or \
-        ["- The repository has no configured verification commands. See the review evidence."]
+             "", rep["summary"].strip()]
     lines += ["", "### Blockers"] + ([f"- {b}" for b in result["blockers"]] or ["- None"])
     lines += ["", "### Evidence"] + [f"- {e}" for e in rep["evidence"]]
     return "\n".join(lines) + "\n"

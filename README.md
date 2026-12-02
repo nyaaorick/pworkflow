@@ -14,7 +14,7 @@ Two fixed profiles; each has its own credentials, clones, worktrees, run records
 | Profile | Platform | Spec | Review and merge | State |
 |---|---|---|---|---|
 | `company` | Gitea | `Calculation-Studio/Spec` | Spec `review.py`, one review per PR carried to later heads on green CI; `gitea.py bot-review --merge` | `run/`, `work/` |
-| `personal` | GitHub | per chain, from its root's repository: its own `spec/` directory (`spec_dir`), or a Spec repository (`spec_repo` @ `spec_branch`) | local verification + independent review bound to the PR head and Spec SHA; CI only where `repos[<repo>].ci`; GitHub merge API (squash by default) only where `repos[<repo>].auto_merge`, on the reviewed head, once GitHub's own rules allow it | `profiles/personal/` |
+| `personal` | GitHub | per chain, from its root's repository: its own `spec/` directory (`spec_dir`), or a Spec repository (`spec_repo` @ `spec_branch`) | independent review per plan attempt; mandatory local CI for the current head and base; GitHub CI where `repos[<repo>].ci`; GitHub merge API (squash by default) only where `repos[<repo>].auto_merge`, on the locally checked head, once GitHub's own rules allow it | `profiles/personal/` |
 
 Which profile a command uses: `--profile`, else `$PWF_PROFILE` (set for manager sessions), else the profile the chain
 was started under (`run/<chain>/profile.json`), else the active profile. Switch the active profile with
@@ -36,6 +36,9 @@ must not contradict the flow, the token's permissions, the first chain):
 The personal profile needs, in `profiles.personal`: `operator` (the GitHub login of the token), `secrets_file` (a JSON
 file `{"github": {"token": "…"}}`) or `token_env`, a Spec, optionally `merge_method` (`squash`, `merge` or `rebase`)
 and `repos`: `{"owner/repo": {"auto_merge": true, "ci": false, "merge_method": "squash", "verify": ["make test"]}}`.
+A PASS or CONDITIONAL carries across later commits and PR description edits. A failed review requires repair and a fresh review.
+Local CI runs the repository’s `verify` commands in its checkout. With no commands, the loop writes
+`local-ci.sh` in the chain’s runtime directory and runs `git diff --check` on the base-to-head diff.
 A repository missing from `repos` gets reviews but no automatic merge. The token needs Contents, Issues and Pull
 requests (write) and Commit statuses and Checks (read) on those repositories, Contents (read) on each separate Spec
 repository and Issues (write) on `memory_repo`; the full table is in docs/personal-onboarding.md.
