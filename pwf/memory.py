@@ -6,9 +6,9 @@ from typing import List
 from .chain import comment_from
 from .model import Comment
 
-TITLE = "【pworkflow】共享记忆"
-BODY = ("pworkflow 的共享经验库。每条评论是一条经验，由 pworkflow 在每次合入后的复盘中写入，"
-        "所有 agent 开工前都会读取。可以变成测试或 lint 的经验会另开工单，这里只留文字经验。\n")
+TITLE = "pworkflow shared lessons"
+BODY = ("pworkflow records one lesson per comment after reviewing each merge. Agents read these lessons before working. "
+        "Track lessons that can be enforced by tests or lint checks in their own Issues.\n")
 
 
 def ensure(forge, repo: str) -> int:

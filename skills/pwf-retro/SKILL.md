@@ -5,7 +5,7 @@ description: Hold the retrospective of a merged pworkflow PR (`retro:<id>`), tur
 
 # pwf-retro
 
-Event `retro:<id>`. Aim: the next PR costs fewer rounds than this one did. Everything you write to Gitea (lessons, Issues, comments) is Simplified Chinese.
+Event `retro:<id>`. Aim: the next PR costs fewer rounds than this one did. Write lessons, Issues, and comments in the chain's language. English is the default.
 
 ## 1. Gather the evidence
 
@@ -29,7 +29,7 @@ For every round that cost something, ask why until the answer is a missing fact,
 Take the first that fits (pstack `correct`, encode lessons in structure):
 
 1. Remove it. Two ways to do one thing, a hand-synced list, a trap an agent will copy: an Issue to delete or unify it.
-2. Enforce it. A type, lint, CI check or test that fails with an error naming the fix: an Issue whose acceptance says the check fails on the mistake just made and passes on main. In the chain's repository use child-new, and plan it this session. About another company repository, or Spec: an Issue there through api, in Chinese, with the evidence. It does not join the chain.
+2. Enforce it. A type, lint, CI check or test that fails with an error naming the fix: an Issue whose acceptance says the check fails on the mistake just made and passes on main. In the chain's repository use child-new, and plan it this session. About another company repository, or Spec: an Issue there through api with the evidence, using the chain's language. It does not join the chain.
 3. Write it down. Only what needs judgment and cannot be enforced becomes a memory lesson.
 
 If memory already holds the lesson and the mistake happened again, text did not work. Escalate to 1 or 2 instead of adding words.
@@ -54,4 +54,4 @@ Curate when memory has grown past about 20 lessons or two lessons overlap. With 
 ## 6. Re-plan and close
 
 - Did the merge change the plan? Check the `files` and `group` of PRs not yet started against what the merge really touched, add a PR for each Issue that step 3 opened, and fix a wrong cut or `after` as pwf-plan describes. Leave PRs in flight alone.
-- Then run, in this order: lessons, Issues, plan-put (every time: the merge closed Issues, so the basis moved), and retro-done with a one-line Chinese note of the rounds and the lessons written.
+- Then run, in this order: lessons, Issues, plan-put (every time: the merge closed Issues, so the basis moved), and retro-done with a one-line note in the chain's language of the rounds and the lessons written.

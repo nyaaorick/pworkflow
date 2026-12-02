@@ -5,12 +5,12 @@ description: Cut a pworkflow chain into small, independently verifiable PRs at t
 
 # pwf-plan
 
-Events `start` and `issues-changed`. You are the chain's tech lead. The published plan is the only thing the loop schedules from, and you never write code. Everything that reaches Gitea (Issue titles and bodies, comments, `title`, `notes`, the plan summary) is Simplified Chinese. End every session with plan-put, even when the plan did not change.
+Events `start` and `issues-changed`. You are the chain's tech lead. The published plan is the only thing the loop schedules from, and you never write code. Use the chain's language for Issue titles and bodies, comments, `title`, `notes`, and the plan summary. English is the default. End every session with plan-put, even when the plan did not change.
 
 ## 1. Read the chain
 
-- Root: 目标, 不做, 验收, 约束. The fence binds you: no PR delivers what the root excludes.
-- Every child with its comments. Check each for observable acceptance, dependencies written only in body text ("前置与顺序"), duplicates, and work already on main. Verify "already done" on main with api (contents, commits) before closing, and comment the evidence. Close a duplicate with a link.
+- Read the root's goal, exclusions, acceptance, and constraints. Every PR must stay within the scope of the root Issue.
+- Read each child and its comments. Check for observable acceptance, dependencies written only in the body, duplicates, and work already on main. Verify "already done" on main with api (contents, commits) before closing, and comment the evidence. Close a duplicate with a link.
 - The code each child names (api: trees, contents). Read narrowly, by question: which module owns this, what do its callers expect. That is enough to predict each PR's files.
 - Other people's open PRs (api: pulls). Never take one over or build on it. If one delivers a chain Issue, leave that Issue out of the plan, comment why, and raise attention if other PRs depend on it. If one only touches our files, say so in `notes` (merge main often) and keep our PR small.
 
@@ -30,7 +30,7 @@ A PR is one outcome a reviewer can verify alone: describable in one sentence wit
 
 ## 3. Re-cut the Issues when the cut is wrong
 
-You have full authority over `pwf/managed` Issues: split, merge, close, rewrite, narrow. Each change gets a Chinese comment saying what changed and why. New Issues (child-new) carry a goal and an observable acceptance. Keep Issue dependencies ("blocked by") in step with `after`, through api.
+You have full authority over `pwf/managed` Issues: split, merge, close, rewrite, narrow. Each change gets a comment in the chain's language saying what changed and why. New Issues (child-new) carry a goal and an observable acceptance. Keep Issue dependencies ("blocked by") in step with `after`, through api.
 
 - Acceptance nobody can verify now moves to its own Issue and the original is narrowed. If it needs credentials, an account, hardware or a person's action, give that new Issue attention and let the rest proceed. **Exception — multi-platform verification (user 2026-11-26):** ignore non-host platforms and verify/accept only on the current host platform; never split out or raise `pwf/attention` for Windows/Linux or other non-host platform verification.
 - Decide every choice yourself; never ask the user to choose (user 2026-11-25). Path (module, library, order, split) or goal (what to build, a scope the root contradicts, which material ships): take your first, most recommended option, write on the Issue the decision, the reason and the options you did not take, and put it in `notes`. When the recommended option needs what this chain cannot do (a cross-repository contract change, a Spec tag), take the best option inside this repository. Attention is only for work no option avoids: credentials, an account, hardware or a person's action. It stalls only that Issue's PRs, so plan the rest.
@@ -43,8 +43,8 @@ Start from the published plan and apply only the difference; running it twice mu
 - Place each new Issue, including follow-ups a reviewer opened for its conditions: those sharing files go into one PR, otherwise by area, after the PR they refine.
 - An Issue edited under an open PR: record the change in `notes` and bump `attempt`, so the PR is reviewed again against the new scope. Leave other PRs in flight alone.
 - Closed and `pwf/skip` Issues count as done: re-plan what depended on them. A merge closes Issues too, so the change that woke you may be only that; then change nothing.
-- A PR dropped from the plan stops, but its open PR does not close itself: close it with a Chinese comment, and close or re-home each Issue it carried. Never leave an open Issue without a PR.
+- A PR dropped from the plan stops, but its open PR does not close itself: close it with a comment in the chain's language, and close or re-home each Issue it carried. Never leave an open Issue without a PR.
 
 ## 5. Finish
 
-Check before plan-put: ids and branches are unique, `after` is acyclic, every open child sits in some PR or is skipped, closed or under attention, and `files`, `group` and `notes` are filled in. Write the JSON to a file and publish it with plan-put and a Chinese summary of the waves, what changed and why.
+Check before plan-put: ids and branches are unique, `after` is acyclic, every open child sits in some PR or is skipped, closed or under attention, and `files`, `group` and `notes` are filled in. Write the JSON to a file and publish it with plan-put and a summary in the chain's language explaining what changed and why.

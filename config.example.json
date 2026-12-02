@@ -1,4 +1,5 @@
 {
+  "profile": "company",
   "gitea_url": "http://localhost:13000",
   "secrets_file": "/Users/nyaaorick/Developer/project/secrets/config.json",
   "operator": "shijunyao",
@@ -6,23 +7,47 @@
   "gitea_py": "/Users/nyaaorick/Developer/project/.claude/skills/pr-inbox/gitea.py",
   "spec_repo": "Calculation-Studio/Spec",
   "memory_repo": "Calculation-Studio/Spec",
+  "profiles": {
+    "personal": {
+      "operator": "<YOUR_GITHUB_LOGIN>",
+      "secrets_file": "<PATH_TO>/personal-secrets.json",
+      "spec_repo": "<YOUR_GITHUB_LOGIN>/<YOUR_SPEC_REPO>",
+      "spec_branch": "main",
+      "memory_repo": "<YOUR_GITHUB_LOGIN>/<YOUR_SPEC_REPO>",
+      "merge_method": "squash",
+      "repos": {
+        "<YOUR_GITHUB_LOGIN>/<REPO>": {"auto_merge": true, "ci": false, "merge_method": "squash",
+                                     "verify": ["<a command that must pass, e.g. python3 -m unittest>"]},
+        "<YOUR_GITHUB_LOGIN>/<PROJECT_REPO>": {"auto_merge": true, "spec_dir": "spec", "verify": []},
+        "<YOUR_GITHUB_LOGIN>/<OTHER_REPO>": {"auto_merge": true,
+                                           "spec_repo": "<YOUR_GITHUB_LOGIN>/<THAT_PROJECTS_SPEC_REPO>",
+                                           "spec_branch": "main", "verify": []}
+      }
+    }
+  },
   "tick_seconds": 60,
-  "spec_drain_hours": 24,
   "policy": {"max_repairs": 2, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
   "timeouts": {"manager": 1800, "implementer": 5400, "reviewer": 2700},
   "clis": {
     "agy": {
       "argv": ["agy", "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}", "-p", "{prompt}"],
-      "limit": "(?i)(quota|rate limit|resource.exhausted|spend.cap|prepaid balance|out of credits)"
+      "limit": "(?i)(quota|rate limit|resource.exhausted|spend.cap|prepaid balance|out of credits)",
+      "models": ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-3.8-flash-high"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"]
     },
     "claude": {
-      "argv": ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}"],
-      "limit": "(?i)(usage limit|limit reached|rate limit|out of extra usage)"
+      "argv": ["claude", "-p", "--dangerously-skip-permissions", "--strict-mcp-config", "--model", "{model}",
+               "--effort", "{effort}"],
+      "limit": "(?i)(usage limit|limit reached|rate limit|out of extra usage)",
+      "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"]
     },
     "codex": {
-      "argv": ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
-               "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-"],
-      "limit": "(?i)(usage limit|rate limit|quota exceeded)"
+      "argv": ["codex", "exec", "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox",
+               "--skip-git-repo-check", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "-"],
+      "limit": "(?i)(usage limit|rate limit|quota exceeded)",
+      "models": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]
     }
   },
   "roles": {

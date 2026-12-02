@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pwf import ops
+from pwf import ops, reviewflow
 from pwf.work import Work, WorkError
 
 REPO = "Org/Repo"
@@ -318,7 +318,83 @@ class SpecTests(GitCase):
                 self.work.spec_tree(SPEC, bad)
 
 
+class InRepositorySpecTests(GitCase):
+    """A Spec kept in a repository's `spec/` (personal `spec_dir`): a copy of that directory and the root's AGENTS.md,
+    CLAUDE.md and README.md at one commit, never a checkout of the code."""
+
+    APP = "me/App"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.work = Work(self.tmp / "pwork", f"file://{self.remotes}/", qualify_owner=True, partial=False)
+        self.make_remote(self.APP, {"README.md": "app\n", "AGENTS.md": "agents\n", "src/app.py": "code\n",
+                                    "docs/README.md": "not the root one\n", "spec/roadmap.md": "v1\n",
+                                    "spec/contracts/api.md": "api\n", "spec/data.json": "{}\n",
+                                    ".gitattributes": "spec/** export-ignore\n"})
+        other = self.other_clone(self.APP)
+        os.symlink("../src/app.py", other / "spec" / "link.py")
+        git("add", "spec/link.py", cwd=other)
+        git("commit", "-qm", "a symlink in the Spec", cwd=other)
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
+        self.sha = self.work.spec_main(self.APP)
+
+    def files(self, root: Path) -> list:
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() or p.is_symlink())
+
+    def test_copies_the_directory_and_the_root_files_only(self) -> None:
+        snap = self.work.spec_snapshot(self.APP, self.sha, "spec/")
+        self.assertEqual(snap, self.tmp / "pwork" / "spec" / "me__App" / f"{self.sha}~spec")
+        self.assertEqual(self.files(snap), ["AGENTS.md", "README.md", "spec/contracts/api.md", "spec/data.json",
+                                            "spec/roadmap.md"])        # no code, no symlink, export-ignore ignored
+        self.assertFalse((snap / ".git").exists())
+        self.assertEqual(reviewflow.dir_guidance(snap, "spec"),
+                         [str(snap / "AGENTS.md"), str(snap / "README.md"), str(snap / "spec/contracts/api.md"),
+                          str(snap / "spec/roadmap.md")])
+        self.assertEqual(self.work.spec_snapshot(self.APP, self.sha, "spec"), snap)          # made once
+
+    def test_each_commit_has_its_own_copy_and_a_new_one_is_fetched(self) -> None:
+        old = self.work.spec_snapshot(self.APP, self.sha, "spec")
+        other = self.other_clone(self.APP)
+        new = self.commit(other, "spec/roadmap.md", "v2\n")
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
+        fresh = self.work.spec_snapshot(self.APP, new, "spec")                 # not fetched yet: fetches itself
+        self.assertEqual(((old / "spec/roadmap.md").read_text(), (fresh / "spec/roadmap.md").read_text()),
+                         ("v1\n", "v2\n"))
+        tree = self.work.spec_tree(self.APP, self.sha)                      # the whole-repository form stays apart
+        self.assertNotEqual(tree, old)
+        self.assertTrue((tree / "src" / "app.py").exists())
+
+    def test_a_missing_directory_or_a_bad_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(WorkError, "has no docs/spec/"):
+            self.work.spec_snapshot(self.APP, self.sha, "docs/spec")
+        for bad in ("../x", "spec/../src", "", "/", ".git"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.work.spec_snapshot(self.APP, self.sha, bad)
+        with self.assertRaises(ValueError):
+            self.work.spec_snapshot(self.APP, "main", "spec")
+        self.assertFalse(any(p.name.endswith(".tmp") for p in (self.tmp / "pwork" / "spec").rglob("*")))
+
+
 class WorkErrorTests(unittest.TestCase):
+    def test_only_transient_fetch_errors_are_retried(self) -> None:
+        work = Work("/tmp/pworkflow-unused", "https://github.com")
+        for command, error, calls in (
+            ("fetch", "LibreSSL SSL_connect: SSL_ERROR_SYSCALL", 2),
+            ("fetch", "Authentication failed", 1),
+            ("push", "LibreSSL SSL_connect: SSL_ERROR_SYSCALL", 1),
+        ):
+            with self.subTest(command=command, error=error):
+                args = [command, "origin"]
+                failed = subprocess.CompletedProcess(["git", *args], 128, "", error)
+                succeeded = subprocess.CompletedProcess(["git", *args], 0, "", "")
+                with mock.patch.object(work, "_run", side_effect=[failed, succeeded]) as run:
+                    if calls == 2:
+                        self.assertEqual(work._git(args), "")
+                    else:
+                        with self.assertRaises(WorkError):
+                            work._git(args)
+                    self.assertEqual(run.call_args_list, [mock.call(args, None)] * calls)
+
     def test_credentials_in_urls_are_scrubbed(self) -> None:
         err = WorkError(["git", "clone", "http://bot:s3cret@host:3000/O/R.git", "/x"],
                         "fatal: unable to access 'http://bot:s3cret@host:3000/O/R.git/'", 128)
@@ -344,13 +420,17 @@ class NamespaceAndCollisionTests(GitCase):
         cfg_path = self.tmp / "config.json"
         cfg_path.write_text(json.dumps({"gitea_url": "http://127.0.0.1:3000", "operator": "op",
                                         "secrets_file": str(secrets)}))
-        with mock.patch.dict(os.environ, {}, clear=False):
+        # the active profile is read from HOME/profiles/active.json: use a temp HOME, not this machine's choice
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(ops, "HOME", self.tmp):
             os.environ.pop("PWF_CHAIN", None)
+            os.environ.pop("PWF_PROFILE", None)
             ctx_plain = ops.load(str(cfg_path))
             ctx_chain = ops.load(str(cfg_path), "Org/Repo#1475")
         self.assertEqual(ctx_plain.work.namespace, "")
         self.assertEqual(ctx_chain.work.namespace, "chain-1475")
-        with mock.patch.dict(os.environ, {"PWF_CHAIN": "Org/Repo#2048"}, clear=False):
+        with mock.patch.dict(os.environ, {"PWF_CHAIN": "Org/Repo#2048"}, clear=False), \
+                mock.patch.object(ops, "HOME", self.tmp):
+            os.environ.pop("PWF_PROFILE", None)
             ctx_env = ops.load(str(cfg_path))
         self.assertEqual(ctx_env.work.namespace, "chain-2048")
 

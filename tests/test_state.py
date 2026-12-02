@@ -112,7 +112,7 @@ class Stops(unittest.TestCase):
         self.assertEqual(only(go(snap([plan_pr(issues=[1, 2])], children=children), ["impl:P1"]), "stop"), [])
 
     def test_handed_back_issue_stops_session(self):
-        children = {1: child(1), 2: child(2, labels=())}
+        children = {1: child(1), 2: child(2, labels=(), comments=[mark(1, "taken", root=100)])}
         acts = go(snap([plan_pr(issues=[1, 2])], children=children), ["impl:P1"])
         self.assertEqual([a.data["key"] for a in only(acts, "stop")], ["impl:P1"])
 
@@ -128,10 +128,11 @@ class ManagerEvents(unittest.TestCase):
     def test_quiet_chain_has_no_events(self):
         self.assertEqual(go(snap([plan_pr()], {"P1": passed(ci_state="pending")})), [])
 
-    def test_no_events_while_manager_runs_or_root_paused(self):
+    def test_no_events_while_manager_runs_and_pause_keeps_planning(self):
         s = snap([], plan=False)
         self.assertEqual(go(s, ["manager"]), [])
-        self.assertEqual(go(snap([], plan=False, labels=("pwf/chain", "pwf/go", "pwf/pause"))), [])
+        # pwf/pause pauses intake only: the manager still plans (planning claims nothing)
+        self.assertEqual(events(go(snap([], plan=False, labels=("pwf/chain", "pwf/go", "pwf/pause")))), ["start"])
 
     def test_basis_differs_is_issues_changed(self):
         self.assertEqual(events(go(snap([plan_pr()], basis="old", fp="new"))), ["issues-changed"])
@@ -234,7 +235,8 @@ class Done(unittest.TestCase):
     def test_done_wins_over_attention_and_pause(self):
         children = {1: child(1, labels=("pwf/managed", "pwf/attention"))}
         s = snap([plan_pr()], {"P1": pull(**self.MERGED)}, children, labels=("pwf/chain", "pwf/go", "pwf/pause"))
-        self.assertEqual(kinds(go(s)), ["close_issues"])
+        self.assertEqual(kinds(go(s)), ["manager", "close_issues"])
+        self.assertEqual(events(go(s)), ["retro:P1"])
 
 
 class Waiting(unittest.TestCase):
@@ -246,10 +248,10 @@ class Waiting(unittest.TestCase):
         self.assertEqual(go(snap([plan_pr()], {"P1": pull()}), ["review:P1"]), [])
         self.assertEqual(go(snap([plan_pr()]), ["impl:P1"]), [])
 
-    def test_pause_starts_no_session_but_merges_continue(self):
+    def test_pause_claims_nothing_new_but_claimed_work_continues(self):
         paused = ("pwf/chain", "pwf/go", "pwf/pause")
-        self.assertEqual(go(snap([plan_pr()], {"P1": pull()}, labels=paused)), [])
-        self.assertEqual(go(snap([plan_pr()], labels=paused)), [])
+        self.assertEqual(kinds(go(snap([plan_pr()], {"P1": pull()}, labels=paused))), ["review"])
+        self.assertEqual(go(snap([plan_pr()], labels=paused)), [])          # not claimed with a Spec SHA yet: frozen
         self.assertEqual(kinds(go(snap([plan_pr()], {"P1": passed(ci_state="success")}, labels=paused))), ["merge"])
 
     def test_pause_does_not_hold_back_a_hand_back(self):
@@ -266,8 +268,12 @@ class Waiting(unittest.TestCase):
         acts = go(snap([plan_pr()], {"P1": closed}))
         self.assertEqual([(a.kind, a.data.get("reopen")) for a in acts], [("refire_ci", True)])
 
-    def test_unmanaged_issue_means_no_start_and_no_repeated_handback(self):
-        children = {1: child(1, labels=())}
+    def test_unclaimed_issue_starts_with_a_claim(self):
+        (act,) = go(snap([plan_pr()], children={1: child(1, labels=())}))
+        self.assertEqual((act.kind, act.data), ("start_impl", {"claim": [1]}))
+
+    def test_handed_back_issue_means_no_start_and_no_repeated_handback(self):
+        children = {1: child(1, labels=(), comments=[mark(1, "taken", root=100)])}
         self.assertEqual(go(snap([plan_pr()], children=children)), [])
         closed = snap([plan_pr()], {"P1": pull(state="closed")}, children)
         self.assertEqual(go(closed), [])
@@ -588,11 +594,11 @@ class SlotsAndOrder(unittest.TestCase):
         acts = go(snap(plan, pulls, parallel=1), ["impl:A"])
         self.assertEqual([(a.kind, a.pr) for a in acts], [("merge", "B"), ("refire_ci", "C")])
 
-    def test_pause_yields_no_worker_action(self):
+    def test_pause_freezes_new_claims_only(self):
         plan = [plan_pr("S", [1]), plan_pr("V", [2]), plan_pr("R", [3])]
         pulls = {"V": pull(number=11), "R": passed("R", number=12, mergeable=False)}
         s = snap(plan, pulls, labels=("pwf/chain", "pwf/go", "pwf/pause"))
-        self.assertEqual(go(s), [])
+        self.assertEqual([(a.kind, a.pr) for a in go(s)], [("repair", "R"), ("review", "V")])
 
     def test_output_order(self):
         plan = [plan_pr("A", [1]), plan_pr("B", [2])]

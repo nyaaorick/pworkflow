@@ -1,10 +1,12 @@
 """Hidden markers that carry facts Gitea has no field for: `<!-- pwf:KIND k=v k=v -->`.
 
-Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator.
+Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator,
+language (in the chain root's body, `lang=en`; prompts.chain_language).
 Only comments written by the operator login count; others may forge markers (state/chain filter by author).
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -13,6 +15,14 @@ from .model import Comment, Plan
 _MARK = re.compile(r"<!--\s*pwf:([a-z][a-z-]*)((?:\s+[A-Za-z_]+=[^\s<>]*)*)\s*-->")
 _FIELD = re.compile(r"([A-Za-z_]+)=([^\s<>]*)")
 _PLAN_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
+PR_BODY_SYNC = "<!-- pwf:body-sync -->"
+
+
+def review_body(body: str) -> str:
+    """Reports made before an automated body update remain valid for legacy PRs."""
+    if PR_BODY_SYNC not in body:
+        return ""
+    return hashlib.sha256(body.strip().encode()).hexdigest()
 
 
 def fmt(kind: str, /, **fields: object) -> str:
@@ -88,6 +98,14 @@ def gitea_refs(text: str) -> str:
         last = e
     out.append((text or "")[last:])
     return "".join(out)
+
+
+_MENTION = re.compile(r"(?<![\w`/.@-])@(?=[A-Za-z0-9][A-Za-z0-9-]*)")
+
+
+def no_mentions(text: str) -> str:
+    """Agent text posted on GitHub must not ping anyone: `@name` gets a zero-width space after the `@`."""
+    return _MENTION.sub("@\u200b", text or "")
 
 
 def plan_comment(plan: Plan, summary: str) -> str:

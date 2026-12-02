@@ -1,8 +1,10 @@
 """Status panel for one chain: `python3 -m pwf web <chain> [--port 8765]`, served on 127.0.0.1 only.
 
-`GET /` is web.html; `GET /api/state` the chain as JSON (the Gitea part is cached for CACHE_SECONDS, local files are read
+`GET /` is web.html; `GET /api/state` the chain as JSON (the forge part is cached for CACHE_SECONDS, local files are read
 on every request); `POST /api/control` {"action": "pause"|"resume"} adds or removes the label pwf/pause on the chain root
-and needs the header `X-PWF-Control: 1`. It never runs `git fetch` and never writes to the run directory."""
+(pause = no new claims; claimed work goes on); `POST /api/roles` {"role", "cli", "model", "effort"} makes that
+the role's first choice in config.json (ops.set_role), which a chain takes when its `pwf run` restarts. Both
+need the header `X-PWF-Control: 1`. It never runs `git fetch` and never writes to the run directory."""
 from __future__ import annotations
 
 import copy
@@ -10,15 +12,19 @@ import dataclasses
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional, Tuple
 
-from . import ops
+from . import markers, ops
 from .forge import ForgeError
 from .loop import Loop
+from .sessions import is_chain_locked
 
 PAGE = Path(__file__).with_name("web.html")
 CACHE_SECONDS = 30
@@ -77,7 +83,8 @@ class Panel:
         snap, _local, actions = self.loop.preview()
         plan, root = snap.plan, snap.root
         pr_json = lambda r: r and {"number": r.number, "state": r.state, "merged": r.merged, "ci": r.ci_state,
-                                   "mergeable": r.mergeable, "head": r.head_sha}
+                                   "mergeable": r.mergeable, "head": r.head_sha,
+                                   "body_revision": markers.review_body(r.body)}
         return {"root": {"ref": root.ref, "number": root.number, "title": root.title, "state": root.state,
                          "labels": root.labels},
                 "paused": root.has("pwf/pause"), "main_ci": snap.main_ci,
@@ -121,19 +128,50 @@ class Panel:
         for p in prs:
             v, head = vs.get(p["id"]), (p["pr"] or {}).get("head") or ""
             sha = str((v or {}).get("sha") or "")
-            p["verdict"] = {"verdict": v["verdict"], "sha": sha, "current": bool(head and sha) and head.startswith(sha[:12])} if v else None
+            body = (p["pr"] or {}).get("body_revision", "")
+            current = bool(head and sha) and head.startswith(sha[:12]) and (v or {}).get("body", "") == body
+            p["verdict"] = {"verdict": v["verdict"], "sha": sha, "current": current} if v else None
             p["phase"] = phase(p, live, merged)
         log = _tail(rundir / "run.log") or _tail(rundir / "loop.log")
         starts = [line for line in log if "pwf run " in line]       # shadow: the instance's start line, else its records
         shadow = ("(shadow)" in starts[-1]) if starts else (bool(records[-1].get("shadow")) if records else None)
         root = {"ref": ctx.chain, "number": ctx.root, "title": "", "state": "", "labels": [], **g.get("root", {})}
-        status = ("closed" if root["state"] == "closed" else "paused" if g.get("paused") else
+        status = ("loading" if not g else "closed" if root["state"] == "closed" else "paused" if g.get("paused") else
                   "running" if "pwf/go" in root["labels"] else "stopped")
         return {"chain": {**root, "paused": bool(g.get("paused")), "status": status, "shadow": shadow,
                           "main_ci": g.get("main_ci")},
+                "profile": {"chain": ctx.profile, "platform": ctx.platform}, "roles": self.roles(),
                 "plan": g.get("plan"), "prs": prs, "running": running, "ended": ended, "log": log[-50:],
                 "actions": g.get("actions", []), "attention": g.get("attention", []), "now": now,
                 "gitea": {"at": self.fetched, "error": self.error, "loaded": bool(g)}}
+
+    def _config(self) -> dict:
+        try:
+            return json.loads(Path(self.ctx.config_path).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def roles(self) -> dict:
+        """The roles config.json gives this chain's profile, or {"error"} when it does not load; with `running`, the
+        roles the live `pwf run` started with (rundir/roles.json), and `pending` when config.json says otherwise."""
+        try:
+            view = ops.roles_view(self._config(), self.ctx.profile)
+        except (KeyError, ValueError) as exc:
+            return {"error": str(exc)[:300]}
+        running = None
+        if is_chain_locked(self.ctx.rundir):
+            try:
+                running = json.loads((self.ctx.rundir / "roles.json").read_text())["roles"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        view["running"] = running
+        view["pending"] = isinstance(running, dict) and any(running.get(r) != view["roles"][r] for r in ops.ROLES)
+        return view
+
+    def set_role(self, body: dict) -> dict:
+        entry = ops.set_role(self.ctx.config_path, self.ctx.profile, str(body.get("role") or ""),
+                             str(body.get("cli") or ""), str(body.get("model") or ""), str(body.get("effort") or ""))
+        return {"ok": True, "role": body.get("role"), "entry": entry}
 
     def control(self, action: str) -> dict:
         if action not in ("pause", "resume"):
@@ -174,15 +212,21 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0] != "/api/control":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/api/control", "/api/roles"):
             return self.reply(404, {"error": "not found"})
         if not self.local_host() or self.headers.get("X-PWF-Control") != "1":
             return self.reply(403, {"error": "X-PWF-Control: 1 required"})
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)) or b"{}")
-            self.reply(200, self.server.panel.control(body.get("action")))
+            panel = self.server.panel
+            if not isinstance(body, dict):
+                raise ValueError("the body must be a JSON object")
+            self.reply(200, panel.set_role(body) if path == "/api/roles" else panel.control(body.get("action")))
         except (ValueError, AttributeError) as exc:
             self.reply(400, {"error": str(exc)})
+        except OSError as exc:                            # config.json could not be written
+            self.reply(500, {"error": str(exc)})
         except ForgeError as exc:
             self.reply(502, {"error": str(exc)})
 
@@ -193,10 +237,31 @@ def make_server(panel: Panel, port: int = 8765) -> ThreadingHTTPServer:
     return server
 
 
-def serve(ctx: ops.Ctx, port: int = 8765) -> None:
-    server = make_server(Panel(ctx), port)
-    print(f"pwf web {ctx.chain}: http://127.0.0.1:{server.server_address[1]}/  (Ctrl-C to stop)", flush=True)
+@contextmanager
+def running_panel(ctx: ops.Ctx, port: int) -> Iterator[Tuple[str, threading.Thread]]:
+    with make_server(Panel(ctx), port) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/", thread
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def open_in_browser(url: str) -> None:
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        subprocess.run(["/usr/bin/open", url], check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not open the status panel at {url}: {exc}", file=sys.stderr, flush=True)
+
+
+def serve(ctx: ops.Ctx, port: int = 8765, *, open_ui: bool = False) -> None:
+    with running_panel(ctx, port) as (url, thread):
+        print(f"pwf web {ctx.chain}: {url}  (Ctrl-C to stop)", flush=True)
+        if open_ui:
+            open_in_browser(url)
+        try:
+            thread.join()
+        except KeyboardInterrupt:
+            pass
