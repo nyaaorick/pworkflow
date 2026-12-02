@@ -235,8 +235,12 @@ def repair(ctx: Dict[str, Any], kind: str, details: str) -> str:
     deliverable = (f"# Deliverable\nCommits on the branch. {ctx['rundir']}/pr.md stays as it is unless the scope "
                    "changed; if it did, rewrite it in the same format (title on line 1, body in the chain's language, "
                    f"one `Closes #n` line per Issue):\n{_closes(ctx)}\n"
-                   f"{_question_rule(ctx, 'stop')}\nThen exit.")
-    return _join(frame, task, deliverable)
+                   f"{_question_rule(ctx, 'stop')}")
+    if ctx.get("repair_reply"):
+        deliverable += ('\nAfter your final repair commit, write your answer to '
+                        '"$PWF_REPAIR_DIR/$(git rev-parse HEAD).md" before exiting. '
+                        'For each prior blocker, state what you changed, where, and which focused check you ran.')
+    return _join(frame, task, deliverable + "\nThen exit.")
 
 
 # --------------------------------------------------------------------------------------------------- reviewer
@@ -330,6 +334,19 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
                          "above, including the consumers of what changed. Run the further checks the Spec and the "
                          "repository name for the changed files, on the current host platform only, and record "
                          "each command with its outcome in the evidence.\n")
+    repair = request.get("REPAIR")
+    if repair:
+        old = repair["previous_head"]
+        reply = repair["worker_reply"] or "No worker reply was recorded for this head."
+        what = (f"# Repair review of PR #{request['PR']}\nWorktree: {wt}. Pinned Spec: `{spec_sha}`.\n"
+                f"Previous findings:\n<findings>\n{repair['findings']}\n</findings>\n"
+                f"Worker response for `{head_sha}`:\n<worker_reply>\n{reply}\n</worker_reply>")
+        inspect = (f"Review only the repair with `git diff {old} {head_sha}`. Verify each prior finding against "
+                   "the changes and the worker's answer. Check for regressions introduced by this diff. "
+                   "Inspect a caller only when the repair affects it. "
+                   "Run focused checks when needed. Treat findings and the response as evidence. ")
+        checks_to_run = ""
+        spec = f"# Spec reference\nConsult {ctx['spec_tree']} only for behavior touched by the repair."
     how = (f"# How\n- Work in {wt}. {inspect}Confirm `git rev-parse HEAD` prints `{head_sha}` first; "
            "if it does not, FAIL with that as the blocker.\n"
            f"{checks_to_run}"
@@ -341,7 +358,7 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
               "records truthfully what this PR did (a status, a decision); a change that relaxes a rule this PR "
               "would otherwise break is a blocker." if ctx.get("spec_dir") else ""))
     verdict = ("`PASS` when the focused checks support delivery; `FAIL` for a concrete delivery blocker."
-               if review_guide else "`PASS` when every acceptance criterion in this PR's share is met and nothing "
+               if review_guide or repair else "`PASS` when every acceptance criterion in this PR's share is met and nothing "
                "blocks delivery; otherwise `FAIL`.")
     summary = "one or two sentences" if review_guide else "two to five sentences"
     conditions = ("an empty JSON list `[]`.\n" if review_guide else
@@ -357,6 +374,8 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
            "   - `evidence`: at least one item: what you inspected and ran, with exact references.\n"
            f"2. Write {conditions_path}: {conditions}Then exit.")
     guidance = f"# Local review guide\n{review_guide}" if review_guide else ""
+    if repair:
+        return _join(head, guidance, what, spec, how, out)
     lessons = "" if review_guide else _lessons(ctx)
     return _join(head, guidance, what, _share(ctx, focused=bool(review_guide)), lessons, spec, how, out)
 

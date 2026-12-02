@@ -37,7 +37,7 @@ class Privileged:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def publish_review(self, repo: str, pr_number: int, issues: List[int], plan_id: str, sha: str,
-                       verdict: str, attempt: int, conclusion_md: str, spec: str = "") -> None:
+                       verdict: str, attempt: int, conclusion_md: str, spec: str = "", reviewed: str = "") -> None:
         """Conclusion on each delivered Issue first, then on the PR with the marker (the marker is the commit point).
         `spec`: the Spec SHA the decision was made under."""
         conclusion_md = markers.inert(conclusion_md)
@@ -46,7 +46,7 @@ class Privileged:
         spec_note = f", Spec `{spec[:10]}`" if spec else ""
         head = f"**pworkflow review: {VERDICT_LABELS[verdict]}** (PR #{pr_number}, head `{sha[:10]}`{spec_note})\n\n"
         self._record("publish_review", repo=repo, pr=pr_number, plan_id=plan_id, sha=sha, verdict=verdict,
-                     **({"spec": spec} if spec else {}))
+                     attempt=attempt, **({"spec": spec} if spec else {}), **({"reviewed": reviewed} if reviewed else {}))
         if self.shadow:
             return
         for n in issues:
@@ -54,6 +54,8 @@ class Privileged:
         fields = {"pr": plan_id, "sha": sha, "verdict": verdict, "attempt": attempt}
         if spec:
             fields["spec"] = spec
+        if reviewed:
+            fields["reviewed"] = reviewed
         mark = markers.fmt("review", **fields)
         self.forge.comment(repo, pr_number, f"{mark}\n{head}{conclusion_md}")
 

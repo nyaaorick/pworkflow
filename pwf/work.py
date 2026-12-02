@@ -283,6 +283,12 @@ class Work:
     def ahead(self, path, base: str = "origin/main") -> int:
         return int(self._git(["rev-list", "--count", f"{base}..HEAD"], path))
 
+    def has_commit(self, path, sha: str) -> bool:
+        return self._run(["cat-file", "-e", f"{sha}^{{commit}}"], path).returncode == 0
+
+    def same_tree(self, path, old: str, head: str) -> bool:
+        return self._git(["rev-parse", f"{old}^{{tree}}"], path) == self._git(["rev-parse", f"{head}^{{tree}}"], path)
+
     def is_ancestor(self, path, a: str, b: str) -> bool:
         done = self._run(["merge-base", "--is-ancestor", a, b], path)
         if done.returncode not in (0, 1):

@@ -648,11 +648,20 @@ class Loop:
         pr = snap.prs.get(p.id)
         if self.policy.local_ci and pr and not self.checkout_candidate(Path(ctx["worktree"]), pr):
             return False
+        env = {"PWF_PRDIR": ctx["rundir"]}
+        if self.local_review and kind == "review":
+            failed = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id,
+                                  attempt=p.attempt, verdict="FAIL", sha=pr.head_sha, spec=ctx["spec_sha"])
+            if failed:
+                directory = self.review_dir(p.id, pr.head_sha, p.attempt) / f"repair-{failed[0].id}"
+                directory.mkdir(exist_ok=True)
+                env["PWF_REPAIR_DIR"] = str(directory)
+                ctx["repair_reply"] = True
         prompt = prompts.implementer(ctx) if kind == "new" else prompts.repair(ctx, kind, details)
         (self.prdir(p.id) / "start-head").write_text(self.ctx.work.head(Path(ctx["worktree"])))
         started = self.sessions.spawn(f"impl:{p.id}", "implementer", p.id, p.attempt, ctx["worktree"], prompt,
                                       self.timeout("implementer"), cli=p.cli, model=p.model, kind=kind,
-                                      env={"PWF_PRDIR": ctx["rundir"]}, **self.unset_kw())
+                                      env=env, **self.unset_kw())
         if not started:
             self.notifier.send("no-cli:implementer", "No CLI is available for the implementer. Check installation and quotas.")
         return bool(started)
@@ -769,6 +778,17 @@ class Loop:
         if self.local_review:
             request = reviewflow.local_request(refs, self.cfg["spec_repo"], ctx["spec_sha"], acceptance, pr.number,
                                                pr.base_sha, pr.head_sha, spec_dir=self.cfg.get("spec_dir") or "")
+            previous = self.repair_review_context(p, pr, ctx["spec_sha"], Path(ctx["worktree"]))
+            if previous:
+                old = previous["previous_head"]
+                if self.ctx.work.same_tree(Path(ctx["worktree"]), old, pr.head_sha):
+                    conclusion = (f"The tree is unchanged since the failed review at `{old}`. "
+                                  "The previous blockers remain open.\n\n### Blockers\n"
+                                  + previous["findings"] + "\n")
+                    self.priv.publish_review(p.repo, pr.number, p.issues, p.id, pr.head_sha, "FAIL", p.attempt,
+                                             conclusion, spec=ctx["spec_sha"], reviewed=old)
+                    return
+                request["REPAIR"] = previous
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
             prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
                                             review_guide=review_guide)
@@ -782,6 +802,27 @@ class Loop:
                                       **self.unset_kw())
         if not started:
             self.notifier.send("no-cli:reviewer", "No CLI is available for the reviewer. Check installation and quotas.")
+
+    def repair_review_context(self, p: PlanPR, pr: PullRequest, spec: str, checkout: Path) -> dict:
+        hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt, spec=spec)
+        if not hit:
+            return {}
+        comment, fields = hit
+        failed_head = fields.get("sha", "")
+        old = fields.get("reviewed", failed_head)
+        if fields.get("verdict") != "FAIL" or failed_head == pr.head_sha:
+            return {}
+        if not re.fullmatch(r"[0-9a-f]{40}", old) or not self.ctx.work.has_commit(checkout, old):
+            self.log(f"Full review of {p.id}: previous reviewed commit {old} is unavailable")
+            return {}
+        # Use the published conclusion so the next runner can recover the findings after migration.
+        before_evidence = comment.body.partition("\n### Evidence")[0]
+        _, section, blockers = before_evidence.partition("\n### Blockers\n")
+        findings = blockers.strip() if section else comment.body.strip()
+        directory = self.review_dir(p.id, failed_head, p.attempt) / f"repair-{comment.id}"
+        reply = directory / f"{pr.head_sha}.md"
+        return {"previous_head": old, "findings": findings, "worker_reply":
+                reply.read_text(encoding="utf-8").strip() if reply.is_file() else ""}
 
     def checkout_candidate(self, path: Path, pr: PullRequest) -> bool:
         """Use a clean fast-forward when an existing managed branch gets another commit."""
