@@ -32,6 +32,11 @@ FAKE_CLI = r"""#!/bin/sh
 cat > /dev/null
 case "$PWF_SESSION" in
   impl:*)
+    if [ -n "$PWF_REPAIR_DIR" ] && [ -f "$PWF_PRDIR/../../empty-repair-once" ]; then
+      rm "$PWF_PRDIR/../../empty-repair-once"
+      git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "empty repair"
+      exit 0
+    fi
     echo "$PWF_SESSION" >> "work-$(echo "$PWF_SESSION" | tr ':' '-').txt"
     git add -- work-*.txt
     if [ -f "$PWF_PRDIR/../../edit-spec-once" ]; then        # this PR also changes the repository's own Spec
@@ -40,6 +45,9 @@ case "$PWF_SESSION" in
       git add -- spec/rules.md
     fi
     git -c user.name=t -c user.email=t@example.com commit -qm "work $PWF_SESSION"
+    if [ -n "$PWF_REPAIR_DIR" ]; then
+      echo "Fixed the invalid return and checked the caller." > "$PWF_REPAIR_DIR/$(git rev-parse HEAD).md"
+    fi
     printf '实现 %s\n## 关联工单\n\n## 改动说明\n\n## 验证结果\n' "$PWF_SESSION" > "$PWF_PRDIR/pr.md" ;;
   review:*)
     python3 -I - "$PWF_REVIEW_DIR" <<'PY'
@@ -51,9 +59,13 @@ if flag.exists():                                       # a late commit lands af
     flag.unlink()
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
                     "--allow-empty", "-m", "late change"], check=True)
+fail = d.parents[2] / "fail-once"
+blockers = ["Invalid return in the changed caller."] if fail.exists() else []
+if blockers:
+    fail.unlink()
 (d / "report.json").write_text(json.dumps({
-    "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "PASS",
-    "summary": "fake reviewer: review complete.", "blockers": [],
+    "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "FAIL" if blockers else "PASS",
+    "summary": "fake reviewer: review complete.", "blockers": blockers,
     "evidence": ["reviewed the requested diff"]}))
 (d / "conditions.json").write_text("[]")
 PY
@@ -320,6 +332,43 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertEqual(self.reviews(branch), [initial])
         self.assertIn(("check_ci", "P1"), actions)
         self.assertEqual(self.merges()[0][1]["sha"], successor)
+
+    def test_failed_review_then_worker_repair_reviews_only_the_increment(self) -> None:
+        (self.ctx.rundir / "fail-once").touch()
+        seen = self.run_chain(until=lambda actions: ("merge", "P1") in actions)
+        failed, passed = self.reviews("feat/one")
+        self.assertEqual([failed["verdict"], passed["verdict"]], ["FAIL", "PASS"])
+        self.assertNotEqual(failed["sha"], passed["sha"])
+        self.assertEqual(seen.count(("review", "P1")), 2)
+        d = self.loop.review_dir("P1", passed["sha"], 1)
+        req = json.loads((d / "request.json").read_text())
+        delta = f"git diff {failed['sha']} {passed['sha']}"
+        prompts = [f.read_text() for f in (self.ctx.rundir / "sessions").glob("review_P1-*.prompt")]
+        latest, = [text for text in prompts if delta in text]
+        self.assertIn("Invalid return in the changed caller.", latest)
+        self.assertIn("Fixed the invalid return and checked the caller.", latest)
+        self.assertNotIn(f"{req['BASE_SHA']}...", latest)
+        self.assertNotIn("<acceptance>", latest)
+        self.assertNotIn("<plan>", latest)
+        self.assertNotIn("fake reviewer: review complete.", latest)
+        self.assertIn("only when the repair affects it", latest)
+        self.assertEqual(req["REPAIR"]["previous_head"], failed["sha"])
+        self.assertEqual(self.merges()[0][1]["sha"], passed["sha"])
+
+    def test_empty_repair_keeps_the_blockers_without_a_model_review(self) -> None:
+        for flag in ("fail-once", "empty-repair-once"):
+            (self.ctx.rundir / flag).touch()
+        self.run_chain(until=lambda actions: ("merge", "P1") in actions)
+        first, empty, passing = self.reviews("feat/one")
+        self.assertEqual([first["verdict"], empty["verdict"], passing["verdict"]], ["FAIL", "FAIL", "PASS"])
+        empty_dir = self.loop.review_dir("P1", empty["sha"], 1)
+        self.assertFalse((empty_dir / "request.json").exists())
+        self.assertFalse((empty_dir / "report.json").exists())
+        request = self.loop.review_dir("P1", passing["sha"], 1) / "request.json"
+        repair = json.loads(request.read_text())["REPAIR"]
+        self.assertEqual(repair["previous_head"], first["sha"])
+        self.assertIn("Invalid return in the changed caller.", repair["findings"])
+        self.assertIn("Fixed the invalid return", repair["worker_reply"])
 
     def test_failed_local_ci_repairs_from_the_command_output_without_a_second_review(self) -> None:
         repo = self.cfg["profiles"]["personal"]["repos"][REPO]

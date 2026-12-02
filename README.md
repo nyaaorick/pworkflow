@@ -36,7 +36,7 @@ must not contradict the flow, the token's permissions, the first chain):
 The personal profile needs, in `profiles.personal`: `operator` (the GitHub login of the token), `secrets_file` (a JSON
 file `{"github": {"token": "…"}}`) or `token_env`, a Spec, optionally `merge_method` (`squash`, `merge` or `rebase`)
 and `repos`: `{"owner/repo": {"auto_merge": true, "ci": false, "merge_method": "squash", "verify": ["make test"]}}`.
-A PASS or CONDITIONAL carries across later commits and PR description edits. A failed review requires repair and a fresh review.
+A PASS or CONDITIONAL carries across later commits and PR description edits. After FAIL, the next review receives the previous blockers and the worker’s response and checks the diff from the failed head to the repaired head.
 Local CI runs the repository’s `verify` commands in its checkout. With no commands, the loop writes
 `local-ci.sh` in the chain’s runtime directory and runs `git diff --check` on the base-to-head diff.
 A repository missing from `repos` gets reviews but no automatic merge. The token needs Contents, Issues and Pull
