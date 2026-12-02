@@ -2,11 +2,12 @@
 
 Crossglide #5 was paused on December 2, 2026. Its local LaunchAgent was unloaded and disabled, and its worker sessions were stopped. The GitHub Issue carries the `pwf/pause` label. Follow the [current chain plan](https://github.com/nyaaorick/crossglide/issues/5) and the versioned delivery rule in the issue body.
 
-## Resume from the published baseline
+## Resume in release order
 
 - Both owner devices run [personal/v0.1.1](https://github.com/nyaaorick/crossglide/releases/tag/personal/v0.1.1), source commit `3ab0bf0e7758111afa1b9f8fe4b07b33e2f1390f`. The [installation record](https://github.com/nyaaorick/crossglide/issues/40#issuecomment-7357278306) contains the native artifact digests and verification.
-- Assign every follow-up to an explicit release version before delivery. Use `personal/v0.1.2` for the first follow-up unless a higher patch version has already been published. Keep the first change small so both devices can verify the transition from 0.1.1 through their normal updater.
-- [PR #66](https://github.com/nyaaorick/crossglide/pull/66) contains the submitted Windows product identity work. The latest review still asks for native Windows packaging evidence. The checkpoint records its head and blocker.
+- Start with [personal/v0.1.2 acceptance](https://github.com/nyaaorick/crossglide/issues/40). Build a version-only patch from the exact 0.1.1 source. Leave the existing installations, external updater helpers, settings and trust in place. Both active installations must discover and apply the new release automatically. Record the running version, paired reconnection, preferences and login startup on each device before starting the next release.
+- Publish and verify each successor in order. Ship GPUI input switching in 0.1.3 ([#2](https://github.com/nyaaorick/crossglide/issues/2)), physical LAN discovery and reconnect in 0.1.4 ([#14](https://github.com/nyaaorick/crossglide/issues/14)), and LAN device selection and Clash Verge TUN direct connection in 0.1.5 ([#8](https://github.com/nyaaorick/crossglide/issues/8)). AirPlay follows the 0.1.5 upgrade, with mirroring in 0.1.6 and separate-display support in 0.1.7.
+- Publish eligible native installers and their matching automatic update metadata with the same [Release](https://github.com/nyaaorick/crossglide/issues/7). The existing personal channel uses its approved signed-source releases. Public packaging still needs the build-specific checks. [PR #66](https://github.com/nyaaorick/crossglide/pull/66) preserves the submitted Windows product identity work and its pending native packaging evidence.
 - The incremental review request is pending. On a repair, carry the previous findings and the worker’s repair response into the reviewer prompt. Scope the comparison to the previous reviewed commit and the new head when the prior review remains applicable.
 
 ## Restore the workflow

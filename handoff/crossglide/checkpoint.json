@@ -1,7 +1,7 @@
 {
   "chain": "nyaaorick/crossglide#5",
   "paused": true,
-  "workflow_plan": "https://github.com/nyaaorick/crossglide/issues/5#issuecomment-7357924706",
+  "workflow_plan": "https://github.com/nyaaorick/crossglide/issues/5#issuecomment-7358412644",
   "pworkflow_base": "479ec25b88d27a1c0f55bee8e911c7e63910b014",
   "crossglide_main": "82811ab566f12779d978089e722d0a0f8c1b73ae",
   "baseline": {
