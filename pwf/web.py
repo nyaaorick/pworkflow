@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator, List, Optional, Tuple
 
-from . import markers, ops
+from . import ops
 from .forge import ForgeError
 from .loop import Loop
 from .sessions import is_chain_locked
@@ -83,15 +83,14 @@ class Panel:
         snap, _local, actions = self.loop.preview()
         plan, root = snap.plan, snap.root
         pr_json = lambda r: r and {"number": r.number, "state": r.state, "merged": r.merged, "ci": r.ci_state,
-                                   "mergeable": r.mergeable, "head": r.head_sha,
-                                   "body_revision": markers.review_body(r.body)}
+                                   "mergeable": r.mergeable, "head": r.head_sha}
         return {"root": {"ref": root.ref, "number": root.number, "title": root.title, "state": root.state,
                          "labels": root.labels},
                 "paused": root.has("pwf/pause"), "main_ci": snap.main_ci,
                 "plan": plan and {"v": plan.v, "parallel": plan.parallel,
                                   "basis": "current" if plan.basis == snap.fingerprint else "stale"},
                 "prs": [{"id": p.id, "title": p.title, "issues": p.issues, "after": p.after, "group": p.group,
-                         "branch": p.branch, "pr": pr_json(snap.prs.get(p.id))} for p in (plan.prs if plan else [])],
+                         "branch": p.branch, "attempt": p.attempt, "pr": pr_json(snap.prs.get(p.id))} for p in (plan.prs if plan else [])],
                 "actions": [{"kind": a.kind, "pr": a.pr, "reason": a.reason, "data": a.data} for a in actions],
                 "attention": [{"number": n, "title": i.title} for n, i in snap.children.items()
                               if i.state == "open" and i.has("pwf/attention")]}
@@ -128,8 +127,10 @@ class Panel:
         for p in prs:
             v, head = vs.get(p["id"]), (p["pr"] or {}).get("head") or ""
             sha = str((v or {}).get("sha") or "")
-            body = (p["pr"] or {}).get("body_revision", "")
-            current = bool(head and sha) and head.startswith(sha[:12]) and (v or {}).get("body", "") == body
+            current = bool(head and sha) and head.startswith(sha[:12])
+            if ctx.platform == "github" and head and v:
+                current = (str(v.get("attempt", 1)) == str(p["attempt"]) and
+                           (current or v["verdict"] in ("PASS", "CONDITIONAL")))
             p["verdict"] = {"verdict": v["verdict"], "sha": sha, "current": current} if v else None
             p["phase"] = phase(p, live, merged)
         log = _tail(rundir / "run.log") or _tail(rundir / "loop.log")

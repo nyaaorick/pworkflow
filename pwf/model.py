@@ -26,7 +26,7 @@ VERDICTS = ("PASS", "CONDITIONAL", "FAIL")
 #   start_impl    {"claim": [numbers]} (optional)      new implementer session for a plan PR; the loop claims the
 #                                                      listed Issues first (intake.py) and starts nothing if it cannot
 #   push_open_pr  {}                                   push the local branch, open the PR if none
-#   sync_pr_body  {}                                   publish staged validation evidence on the current GitHub PR
+#   check_ci      {}                                   run local CI for the current merge candidate
 #   review        {"sha": head}                        reviewer session for the PR head
 #   repair        {"kind": review|ci|conflict, "sha": head}   implementer session repairing the PR
 #   merge         {"sha": head}                        privileged: bot approval + merge
@@ -35,7 +35,7 @@ VERDICTS = ("PASS", "CONDITIONAL", "FAIL")
 #   handback      {"issues": [numbers], "why": text}   remove pwf/managed, stop work on that PR
 #   attention     {"issue": number, "text": text}      add pwf/attention and notify the user
 #   notify        {"key": dedupe key, "text": text}    one local alert log entry per key
-ACTION_KINDS = ("stop_all", "stop", "manager", "claim", "start_impl", "push_open_pr", "sync_pr_body", "review", "repair", "merge",
+ACTION_KINDS = ("stop_all", "stop", "manager", "claim", "start_impl", "push_open_pr", "check_ci", "review", "repair", "merge",
                 "close_issues", "refire_ci", "handback", "attention", "notify")
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -245,7 +245,7 @@ class LocalFacts:
     ahead: Dict[str, int] = field(default_factory=dict)          # PR id -> local commits not on origin/main
     delivered: Dict[str, bool] = field(default_factory=dict)     # PR id -> the worker wrote pr.md (title + body)
     unpushed: Dict[str, bool] = field(default_factory=dict)      # PR id -> local head not on the remote branch
-    pending_pr_bodies: Set[str] = field(default_factory=set)     # GitHub PR body awaiting delivery
+    local_ci: Dict[str, str] = field(default_factory=dict)       # PR id -> local result for the current base and head
     files: Dict[str, List[str]] = field(default_factory=dict)    # PR id -> real changed files of its branch
     foreign_push: Dict[str, bool] = field(default_factory=dict)  # PR id -> remote head not from our local branch
     failures: Dict[str, int] = field(default_factory=dict)       # "role:prid:attempt" -> failed sessions
@@ -269,7 +269,7 @@ class Policy:
     # Set by the profile (profiles.policy), not by config "policy": company keeps the Spec v2.18i flow.
     require_ci: bool = True               # CI must be green before a merge (personal: per repository, default off)
     auto_merge: bool = True               # pworkflow may merge (personal: only repositories allowed in config)
-    review_per_head: bool = False         # a decision holds only for the head (and Spec SHA) it was made on
+    local_ci: bool = False                # personal: run local CI for the current merge candidate
 
 
 @dataclass

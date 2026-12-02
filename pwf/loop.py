@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from . import chain, intake, markers, memory, ops, profiles, prompts, reviewflow, state
+from . import chain, intake, markers, memory, ops, profiles, prompts, reviewflow, state, verify
 from .act import PENDING, Privileged
 from .forge import ForgeError
 from .model import LABELS, Action, LocalFacts, PlanPR, Policy, PullRequest, Snapshot, failure_key
@@ -172,7 +173,7 @@ class Loop:
         self.rundir = ctx.rundir
         self.policy = Policy(**{**self.cfg.get("policy", {}),
                                 **profiles.policy(self.cfg, ctx.repo if ctx.chain else "")})
-        self.local_review = ctx.platform == "github"      # personal: local verification + review per head
+        self.local_review = ctx.platform == "github"      # personal: review against the configured Spec
         self.sessions = sessions or Sessions(self.rundir, self.cfg["clis"], self.cfg["roles"], clock=clock)
         self.notifier = notifier or Notifier(self.cfg, self.rundir, ctx.shadow)
         self.priv = priv or Privileged(ctx.forge, self.cfg, self.rundir, ctx.shadow)
@@ -430,10 +431,10 @@ class Loop:
                 lf.questions[p.id] = question.read_text()
             pr = snap.prs.get(p.id)
             if pr is not None and pr.state == "open" and not pr.merged:
-                if self.ctx.platform == "github":
-                    delivery = self._json(self.prdir(p.id) / "pr-body-delivery.json")
-                    if delivery.get("pr") == pr.number and delivery.get("attempt") == p.attempt and "body" in delivery:
-                        lf.pending_pr_bodies.add(p.id)
+                if self.policy.local_ci:
+                    result = self.local_ci_result(p, pr)
+                    if result:
+                        lf.local_ci[p.id] = "success" if result.get("ok") else "failure"
                 at = self.merge_backoff.get((p.id, pr.head_sha), 0.0)
                 if at and (now - at) < 1800:
                     lf.merge_held.add(p.id)
@@ -450,7 +451,10 @@ class Loop:
                 lf.delivered[p.id] = (self.prdir(p.id) / "pr.md").exists()
                 lf.unpushed[p.id] = self.ctx.work.unpushed(path, p.branch)
                 if pr is not None and pr.state == "open":
-                    lf.foreign_push[p.id] = self.ctx.work.foreign(path, p.branch)
+                    foreign = self.ctx.work.foreign(path, p.branch)
+                    if foreign and self.policy.local_ci and not self.ctx.work.dirty(path):
+                        foreign = not self.ctx.work.is_ancestor(path, "HEAD", pr.head_sha)
+                    lf.foreign_push[p.id] = foreign
                     if lf.unpushed[p.id] and self.ctx.work.dirty(path):
                         lf.unpushed[p.id] = False
                         if f"impl:{p.id}" not in running:
@@ -465,8 +469,7 @@ class Loop:
         if code != 0:
             return
         if s.role == "implementer":
-            body_updated = self.stage_pr_body(s, snap) if self.ctx.platform == "github" else False
-            if not body_updated and not self.progressed(s):
+            if not self.progressed(s):
                 self.log(f"{s.key} exited 0 without progress")
                 self.bump_fail(s.pr, "implementer", s.attempt)
         elif s.role == "reviewer":
@@ -499,21 +502,18 @@ class Loop:
 
     def conclude_review(self, p: PlanPR, pr: PullRequest, sha: str, attempt: int, snap: Snapshot) -> bool:
         """Validate the reviewer's files on disk and publish the decision. False when there is nothing valid."""
-        body_revision = markers.review_body(pr.body) if self.local_review else ""
-        d = self.review_dir(p.id, sha, attempt, body_revision)
+        d = self.review_dir(p.id, sha, attempt)
         req, rep, cond = d / "request.json", d / "report.json", d / "conditions.json"
         if not rep.exists():
             return False
         try:
             request = json.loads(req.read_text())
             conditions = reviewflow.load_conditions(cond)
-            if self.local_review:                 # personal: bound to the head and Spec SHA, gated by verify.json
+            if self.local_review:
                 want_spec = self.pr_spec(snap, p)[0]
-                if (request.get("HEAD_SHA") != sha or (want_spec and request.get("SPEC_SHA") != want_spec)
-                        or request.get("PR_BODY_REVISION", "") != body_revision):
-                    raise reviewflow.ReviewInvalid("request.json does not match the head, Spec and body of this review")
-                result = reviewflow.conclude_local(req, rep, d / "verify.json",
-                                                   profiles.verify_commands(self.cfg, p.repo))
+                if request.get("HEAD_SHA") != sha or (want_spec and request.get("SPEC_SHA") != want_spec):
+                    raise reviewflow.ReviewInvalid("request.json does not match the head and Spec under review")
+                result = reviewflow.conclude_local(req, rep)
                 conclusion = reviewflow.local_markdown(request, result)
                 verdict = "CONDITIONAL" if result["verdict"] == "PASS" and conditions else result["verdict"]
             else:
@@ -530,8 +530,7 @@ class Loop:
         if verdict == "CONDITIONAL":
             self.open_conditions(snap, pr, conditions)
         self.priv.publish_review(p.repo, pr.number, p.issues, p.id, sha, verdict, attempt, conclusion,
-                                 spec=str(request.get("SPEC_SHA") or ""),
-                                 **({"body_revision": body_revision} if body_revision else {}))
+                                 spec=str(request.get("SPEC_SHA") or ""))
         return True
 
     def open_conditions(self, snap: Snapshot, pr: PullRequest, conditions: List[dict]) -> None:
@@ -577,11 +576,11 @@ class Loop:
                 if self._tick_local is not None:
                     self._write_inflight(snap, self._tick_local)
         elif k == "repair":
-            self.start_repair(snap, p, pr, a.data["kind"])
+            self.start_repair(snap, p, pr, a.data["kind"], **({"local": True} if a.data.get("local") else {}))
         elif k == "push_open_pr":
             self.push_open(snap, p, pr)
-        elif k == "sync_pr_body":
-            self.sync_pr_body(p, pr)
+        elif k == "check_ci":
+            self.check_local_ci(p, pr)
         elif k == "review":
             self.start_review(snap, p, pr)
         elif k == "merge":
@@ -646,16 +645,11 @@ class Loop:
 
     def start_worker(self, snap: Snapshot, p: PlanPR, kind: str, details: str) -> bool:
         ctx = self.worker_ctx(snap, p)
+        pr = snap.prs.get(p.id)
+        if self.policy.local_ci and pr and not self.checkout_candidate(Path(ctx["worktree"]), pr):
+            return False
         prompt = prompts.implementer(ctx) if kind == "new" else prompts.repair(ctx, kind, details)
         (self.prdir(p.id) / "start-head").write_text(self.ctx.work.head(Path(ctx["worktree"])))
-        pr = snap.prs.get(p.id)
-        if self.ctx.platform == "github" and kind != "new" and pr is not None:
-            md = self.prdir(p.id) / "pr.md"
-            if not self._write_json_atomic(self.prdir(p.id) / "pr-body-delivery.json", {
-                "pr": pr.number, "attempt": p.attempt, "previous_body": pr.body,
-                "previous_markdown": md.read_text() if md.exists() else None,
-            }):
-                return False
         started = self.sessions.spawn(f"impl:{p.id}", "implementer", p.id, p.attempt, ctx["worktree"], prompt,
                                       self.timeout("implementer"), cli=p.cli, model=p.model, kind=kind,
                                       env={"PWF_PRDIR": ctx["rundir"]}, **self.unset_kw())
@@ -663,11 +657,16 @@ class Loop:
             self.notifier.send("no-cli:implementer", "No CLI is available for the implementer. Check installation and quotas.")
         return bool(started)
 
-    def start_repair(self, snap: Snapshot, p: PlanPR, pr: PullRequest, kind: str) -> None:
+    def start_repair(self, snap: Snapshot, p: PlanPR, pr: PullRequest, kind: str, *, local: bool = False) -> None:
         details = ""
         if kind == "review":
             hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
             details = hit[0].body if hit else ""
+        elif local:
+            result = self.local_ci_result(p, pr)
+            if not result or result.get("ok"):
+                return
+            details = verify.failure_details(result)
         elif kind == "ci":
             all_infra, run_ids, job_ids, details = _inspect_ci_failures(self.ctx.forge, p.repo, pr.head_sha)
             policy = getattr(self, "policy", None) or Policy()
@@ -736,51 +735,6 @@ class Loop:
             title, body = markers.no_mentions(title), markers.no_mentions(body)
         self.ctx.forge.create_pr(p.repo, p.branch, self.default_branch(p.repo), title, body)
 
-    def stage_pr_body(self, session, snap: Snapshot) -> bool:
-        """Record what this successful repair changed before any network write."""
-        p = snap.plan.get(session.pr) if snap.plan else None
-        pr = snap.prs.get(session.pr)
-        if session.kind == "new" or not p or not pr or pr.state != "open" or p.attempt != session.attempt:
-            return False
-        d = self.prdir(p.id)
-        path = d / "pr-body-delivery.json"
-        delivery = self._json(path)
-        md = d / "pr.md"
-        if delivery.get("pr") != pr.number or delivery.get("attempt") != p.attempt or not md.exists():
-            return False
-        if md.read_text() == delivery.get("previous_markdown"):
-            path.unlink(missing_ok=True)
-            return False
-        _, body = self.pr_text(p, snap)
-        body = markers.no_mentions(body).replace(markers.PR_BODY_SYNC, "").strip()
-        if body == delivery["previous_body"].replace(markers.PR_BODY_SYNC, "").strip():
-            path.unlink(missing_ok=True)
-            return False
-        delivery["body"] = f"{body}\n\n{markers.PR_BODY_SYNC}\n"
-        delivery["head"] = self.ctx.work.head(Path(session.cwd))
-        return self._write_json_atomic(path, delivery)
-
-    def sync_pr_body(self, p: PlanPR, pr: PullRequest) -> None:
-        path = self.prdir(p.id) / "pr-body-delivery.json"
-        delivery = self._json(path)
-        if delivery.get("pr") != pr.number or delivery.get("attempt") != p.attempt or "body" not in delivery:
-            return
-        if self.ctx.shadow or pr.head_sha != delivery["head"]:
-            return
-        current = self.ctx.forge.pull(p.repo, pr.number)
-        if current["state"] != "open" or current["head"]["sha"] != delivery["head"]:
-            return
-        if current["body"].strip() != delivery["body"].strip():
-            if (current["body"] != delivery["previous_body"]
-                    and current["body"].strip() != delivery["body"].removesuffix(f"\n\n{markers.PR_BODY_SYNC}\n")):
-                self.log(f"PR #{pr.number} body changed during repair; holding the automatic update")
-                return
-            self.ctx.forge.set_pr_body(p.repo, pr.number, delivery["body"])
-            current = self.ctx.forge.pull(p.repo, pr.number)
-            if current["head"]["sha"] != delivery["head"] or current["body"].strip() != delivery["body"].strip():
-                return
-        path.unlink()
-
     def pr_text(self, p: PlanPR, snap: Optional[Snapshot] = None) -> Tuple[str, str]:
         lines = (self.prdir(p.id) / "pr.md").read_text().strip().splitlines()
         title = lines[0].lstrip("# ").strip() if lines else ""
@@ -804,28 +758,20 @@ class Loop:
             if not review_guide:
                 raise ValueError(f"Local review guide is empty: {guide}")
         ctx = self.worker_ctx(snap, p)
-        body_revision = markers.review_body(pr.body) if self.local_review else ""
-        d = self.review_dir(p.id, pr.head_sha, p.attempt, body_revision)
-        for name in ("conditions.json", "verify.json"):
-            (d / name).unlink(missing_ok=True)
+        if self.policy.local_ci and not self.checkout_candidate(Path(ctx["worktree"]), pr):
+            return
+        d = self.review_dir(p.id, pr.head_sha, p.attempt)
+        (d / "conditions.json").unlink(missing_ok=True)
         refs = [f"{p.repo}#{n}" for n in p.issues]
         acceptance = "\n\n".join(f"{i['ref']} {i['title']}\n{i['body']}" for i in ctx["issues"])
         versions = [{"repository": p.repo, "number": pr.number, "base_sha": pr.base_sha, "head_sha": pr.head_sha}]
         ctx.update(versions=versions, head_sha=pr.head_sha, base_sha=pr.base_sha)
-        pre = None
         if self.local_review:
             request = reviewflow.local_request(refs, self.cfg["spec_repo"], ctx["spec_sha"], acceptance, pr.number,
-                                               pr.base_sha, pr.head_sha, profiles.verify_commands(self.cfg, p.repo),
-                                               spec_dir=self.cfg.get("spec_dir") or "")
-            if body_revision:
-                request["PR_BODY_REVISION"] = body_revision
-                body_path = d / "pr-body.md"
-                body_path.write_text(pr.body)
-                ctx["pr_body_path"] = str(body_path)
+                                               pr.base_sha, pr.head_sha, spec_dir=self.cfg.get("spec_dir") or "")
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
             prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
-                                            str(d / "verify.json"), review_guide=review_guide)
-            pre = [sys.executable, "-I", str(Path(__file__).with_name("verify.py")), str(d)]
+                                            review_guide=review_guide)
         else:
             request = reviewflow.build_request(", ".join(refs), ctx["spec_sha"], acceptance, versions)
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
@@ -833,9 +779,49 @@ class Loop:
             prompt = prompts.reviewer(ctx, instructions, str(d / "report.json"), str(d / "conditions.json"))
         started = self.sessions.spawn(f"review:{p.id}", "reviewer", p.id, p.attempt, ctx["worktree"], prompt,
                                       self.timeout("reviewer"), kind=pr.head_sha, env={"PWF_REVIEW_DIR": str(d)},
-                                      **({"pre": pre} if pre else {}), **self.unset_kw())
+                                      **self.unset_kw())
         if not started:
             self.notifier.send("no-cli:reviewer", "No CLI is available for the reviewer. Check installation and quotas.")
+
+    def checkout_candidate(self, path: Path, pr: PullRequest) -> bool:
+        """Use a clean fast-forward when an existing managed branch gets another commit."""
+        work = self.ctx.work
+        if work.head(path) == pr.head_sha:
+            return True
+        if not work.dirty(path) and work.is_ancestor(path, "HEAD", pr.head_sha):
+            work.fast_forward(path, pr.head_sha)
+            return True
+        self.log(f"PR #{pr.number} worktree cannot fast-forward to {pr.head_sha[:12]}")
+        return False
+
+    def local_ci_request(self, p: PlanPR, pr: PullRequest) -> dict:
+        commands = profiles.verify_commands(self.cfg, p.repo)
+        timeout = float(self.cfg.get("timeouts", {}).get("local_ci", 1800))
+        if not commands:
+            timeout = min(timeout, 10)
+            commands = [f"/bin/sh {shlex.quote(str(self.rundir / 'local-ci.sh'))}"]
+        return {"BASE_SHA": pr.base_sha, "HEAD_SHA": pr.head_sha, "VERIFY": commands,
+                "VERIFY_TIMEOUT": timeout}
+
+    def local_ci_result(self, p: PlanPR, pr: PullRequest) -> dict:
+        result = self._json(self.prdir(p.id) / "ci" / "verify.json")
+        return result if result.get("request") == self.local_ci_request(p, pr) else {}
+
+    def check_local_ci(self, p: PlanPR, pr: PullRequest) -> None:
+        self.ctx.work.fetch(p.repo)
+        path = self.ctx.work.worktree(p.repo, p.branch, self.default_branch(p.repo))
+        if not self.checkout_candidate(path, pr):
+            return
+        request = self.local_ci_request(p, pr)
+        directory = self.prdir(p.id) / "ci"
+        directory.mkdir(parents=True, exist_ok=True)
+        if not self._write_json_atomic(directory / "request.json", request):
+            return
+        if not profiles.verify_commands(self.cfg, p.repo):
+            (self.rundir / "local-ci.sh").write_text(verify.PLACEHOLDER, encoding="utf-8")
+        result = verify.run(directory, path, request, ops.worker_env_unset(self.ctx))
+        if self._write_json_atomic(directory / "verify.json", result):
+            self.log(f"local CI {p.id} on {pr.head_sha[:12]}: {'passed' if result['ok'] else 'failed'}")
 
     def merge(self, p: PlanPR, pr: PullRequest, sha: str) -> None:
         key = (p.id, sha)
@@ -850,9 +836,11 @@ class Loop:
             if not conclusion.exists() and p.attempt > 1:
                 # Previously published reviews may still have their evidence at the legacy path.
                 conclusion = self.review_dir(p.id, review_sha, 1) / "conclusion.md"
-        extra = {"title": pr.title} if self.ctx.platform == "github" else {}
-        if self.ctx.platform == "github" and (body_revision := markers.review_body(pr.body)):
-            extra["body_revision"] = body_revision
+        extra = {}
+        if self.policy.local_ci:
+            if self.local_ci_result(p, pr).get("ok") is not True:
+                return
+            extra = {"title": pr.title, "base_sha": pr.base_sha}
         ok, out = self.priv.merge(p.repo, pr.number, sha, str(conclusion) if conclusion and conclusion.exists() else "",
                                   **extra)
         if not ok and out.startswith(PENDING):              # not refused: decided again next tick
@@ -971,11 +959,9 @@ class Loop:
     def prdir(self, pr_id: str) -> Path:
         return self.rundir / "prs" / pr_id
 
-    def review_dir(self, pr_id: str, sha: str, attempt: int, body_revision: str = "") -> Path:
+    def review_dir(self, pr_id: str, sha: str, attempt: int) -> Path:
         # A new plan attempt may change acceptance without moving the PR head.
         suffix = "" if attempt == 1 else f"-attempt-{attempt}"
-        if body_revision:
-            suffix += f"-body-{body_revision[:12]}"
         d = self.prdir(pr_id) / f"review-{sha[:12]}{suffix}"
         d.mkdir(parents=True, exist_ok=True)
         return d

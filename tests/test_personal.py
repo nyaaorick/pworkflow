@@ -1,8 +1,8 @@
 """The personal profile end to end: the real GitHub client over the GitHub REST fake, local bare Git remotes, real
-sessions running fake CLIs, the real local verification step and the real privileged merge. No CI anywhere.
+sessions running fake CLIs, the real local verification step and the real privileged merge. No remote CI.
 
 Covered: a two-Issue chain (the second blocked by the first) from claim to the root closed, merged with squash on
-the reviewed head; a head that moves after a passing review is reviewed again and only the new head merges; a
+the reviewed head; a head that moves after a passing review runs local CI and only the new head merges; a
 repository rule that wants an approval holds the merge until someone else approves; plus the merge gates of
 `state.decide` and the privileged merge in isolation."""
 from __future__ import annotations
@@ -32,18 +32,6 @@ FAKE_CLI = r"""#!/bin/sh
 cat > /dev/null
 case "$PWF_SESSION" in
   impl:*)
-    if [ -f "$PWF_PRDIR/../../repair-body-once" ]; then
-      rm -f "$PWF_PRDIR/../../repair-body-once"
-      if [ -f "$PWF_PRDIR/../../repair-body-with-code" ]; then
-        echo "additional verification" >> work-impl-P1.txt
-        git add -- work-impl-P1.txt
-        git -c user.name=t -c user.email=t@example.com commit -qm "repair code"
-      fi
-      if [ ! -f "$PWF_PRDIR/../../repair-keep-body" ]; then
-        printf '实现 %s\n## 验证结果\n\nFresh validation evidence.\n' "$PWF_SESSION" > "$PWF_PRDIR/pr.md"
-      fi
-      exit 0
-    fi
     echo "$PWF_SESSION" >> "work-$(echo "$PWF_SESSION" | tr ':' '-').txt"
     git add -- work-*.txt
     if [ -f "$PWF_PRDIR/../../edit-spec-once" ]; then        # this PR also changes the repository's own Spec
@@ -58,24 +46,15 @@ case "$PWF_SESSION" in
 import json, pathlib, subprocess, sys
 d = pathlib.Path(sys.argv[1])
 req = json.loads((d / "request.json").read_text())
-ver = json.loads((d / "verify.json").read_text())      # written by pworkflow before this CLI started
 flag = d.parents[2] / "move-head-once"                  # <rundir>/prs/<id>/review-<sha>
 if flag.exists():                                       # a late commit lands after the review looked at the head
     flag.unlink()
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
                     "--allow-empty", "-m", "late change"], check=True)
-fail_body = d.parents[2] / "fail-body-review-once"
-blockers = []
-if fail_body.exists():
-    fail_body.unlink()
-    (d.parents[2] / "repair-body-once").touch()
-    blockers = ["The PR body needs the new validation evidence."]
-if req.get("PR_BODY_REVISION"):
-    assert "Fresh validation evidence." in (d / "pr-body.md").read_text()
 (d / "report.json").write_text(json.dumps({
-    "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "FAIL" if blockers else "PASS",
-    "summary": "fake reviewer: review complete.", "blockers": blockers,
-    "evidence": ["verify.json ok=%s for %s" % (ver["ok"], ver["head_sha"][:12])]}))
+    "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "PASS",
+    "summary": "fake reviewer: review complete.", "blockers": [],
+    "evidence": ["reviewed the requested diff"]}))
 (d / "conditions.json").write_text("[]")
 PY
     ;;
@@ -202,64 +181,6 @@ class PersonalEndToEnd(unittest.TestCase):
 
     # -- tests -----------------------------------------------------------------------------------------------------
 
-    def test_a_body_only_repair_is_retried_and_reviewed_again_on_the_same_head(self) -> None:
-        self.check_pr_body_repair(with_code=False)
-
-    def test_a_repair_pushes_code_before_reviewing_the_updated_body(self) -> None:
-        self.check_pr_body_repair(with_code=True)
-
-    def test_a_code_only_repair_preserves_the_maintainers_pr_body_edit(self) -> None:
-        for flag in ("fail-body-review-once", "repair-body-with-code", "repair-keep-body"):
-            (self.ctx.rundir / flag).touch()
-        self.run_chain(until=lambda actions: ("repair", "P1") in actions)
-        n = self.pr_number("feat/one")
-        remote_edit = self.gh.pull(REPO, n)["body"] + "\nMaintainer note.\n"
-        self.gh.set_pr_body(REPO, n, remote_edit)
-        self.settle()
-        seen = self.run_chain()
-        self.assertTrue(self.loop.done)
-        self.assertNotIn(("sync_pr_body", "P1"), seen)
-        self.assertEqual(self.gh.pull(REPO, n)["body"], remote_edit)
-        self.assertEqual(len(self.fake.writes("PATCH", rf"/pulls/{n}$")), 1)
-
-    def check_pr_body_repair(self, *, with_code: bool) -> None:
-        (self.ctx.rundir / "fail-body-review-once").touch()
-        if with_code:
-            (self.ctx.rundir / "repair-body-with-code").touch()
-        self.run_chain(until=lambda actions: ("push_open_pr", "P1") in actions)
-        n = self.pr_number("feat/one")
-        baseline = self.gh.pull(REPO, n)
-        patch = rf"/pulls/{n}$"
-        # Only reject the body PATCH, and keep the PR readable during the simulated outage.
-        transport = self.gh._transport
-        reject = True
-
-        def refuse_body_update(method, url, headers, data, timeout):
-            if reject and method == "PATCH" and url.endswith(f"/pulls/{n}"):
-                return 503, {}, b'{"message":"temporary failure"}'
-            return transport(method, url, headers, data, timeout)
-
-        self.gh._transport = refuse_body_update
-        seen = self.run_chain(until=lambda actions: ("sync_pr_body", "P1") in actions)
-        self.assertIn(("sync_pr_body", "P1"), seen)
-        self.assertEqual(self.gh.pull(REPO, n)["body"], baseline["body"])
-        self.assertEqual([r["verdict"] for r in self.reviews("feat/one")], ["FAIL"])
-        self.assertEqual(self.merges(), [])
-        reject = False
-        self.start()
-        self.run_chain()
-        remote = self.gh.pull(REPO, n)
-        self.assertTrue(self.loop.done)
-        self.assertEqual(remote["title"], baseline["title"])
-        self.assertIn("Fresh validation evidence.", remote["body"])
-        self.assertIn(f"Closes #{self.a}", remote["body"])
-        self.assertEqual(remote["head"]["sha"] != baseline["head"]["sha"], with_code)
-        old, fresh = self.reviews("feat/one")
-        self.assertEqual((old["verdict"], fresh["verdict"]), ("FAIL", "PASS"))
-        self.assertEqual(fresh["body"], markers.review_body(remote["body"]))
-        self.assertEqual(fresh["sha"], remote["head"]["sha"])
-        self.assertEqual(len(self.fake.writes("PATCH", patch)), 1)
-
     def test_chain_without_ci_merges_with_squash_on_the_reviewed_head_and_closes_everything(self) -> None:
         seen = self.run_chain()
         self.assertTrue(self.loop.done, f"chain did not finish: {seen}")
@@ -281,7 +202,7 @@ class PersonalEndToEnd(unittest.TestCase):
             (claim,) = [f for c in r["comments"][n] for k, f in markers.parse(c["body"]) if k == "taken"]
             self.assertEqual((claim["spec"], claim["profile"]), (self.spec_sha, "personal"))
         self.assertEqual(r["items"][self.root]["state"], "closed")
-        verify = sorted(self.ctx.rundir.glob("prs/*/review-*/verify.json"))
+        verify = sorted(self.ctx.rundir.glob("prs/*/ci/verify.json"))
         self.assertEqual(len(verify), 2)
         self.assertTrue(all(json.loads(v.read_text())["ok"] for v in verify))
         main_log = git("--git-dir", str(self.remotes / f"{REPO}.git"), "log", "--format=%s", "main")
@@ -303,7 +224,7 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertIn("Read only the affected lifecycle.", second)
         for prompt in (first, second):
             self.assertIn("git diff --stat", prompt)
-            self.assertIn("The record is", prompt)
+            self.assertNotIn("verify.json", prompt)
             self.assertNotIn("<plan>", prompt)
             self.assertNotIn("<memory>", prompt)
         self.assertEqual(len(self.merges()), 2)
@@ -370,18 +291,46 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertEqual((binding["spec_repo"], binding["spec_dir"]), (REPO, "spec"))
         self.assertIn("rule 2", git("--git-dir", str(self.remotes / f"{REPO}.git"), "show", "main:spec/rules.md"))
 
-    def test_a_head_that_moves_after_a_passing_review_is_reviewed_again_before_any_merge(self) -> None:
+    def test_a_later_head_runs_placeholder_ci_and_keeps_the_review(self) -> None:
+        self.cfg["profiles"]["personal"]["repos"][REPO]["verify"] = []
+        self.start()
         (self.ctx.rundir / "move-head-once").write_text("")
         seen = self.run_chain()
         self.assertTrue(self.loop.done, f"chain did not finish: {seen}")
-        first, second = self.reviews("feat/one")
-        self.assertEqual((first["verdict"], second["verdict"]), ("PASS", "PASS"))
-        self.assertNotEqual(first["sha"], second["sha"])
+        first, = self.reviews("feat/one")
         merged = dict(self.merges())
         n = self.pr_number("feat/one")
-        self.assertEqual(merged[n]["sha"], second["sha"])                      # never the head the first PASS saw
+        result = json.loads((self.ctx.rundir / "prs/P1/ci/verify.json").read_text())
+        self.assertTrue(result["ok"])
+        self.assertTrue((self.ctx.rundir / "local-ci.sh").exists())
+        self.assertEqual(merged[n]["sha"], result["request"]["HEAD_SHA"])
         self.assertNotIn(first["sha"], [body["sha"] for _, body in self.merges()])
         self.assertIn(("push_open_pr", "P1"), seen)                            # the late commit was pushed first
+
+    def test_remote_fast_forward_rechecks_candidate_after_green_ci(self) -> None:
+        self.run_chain(until=lambda actions: ("check_ci", "P1") in actions)
+        initial, = self.reviews("feat/one")
+        branch = "feat/one"
+        other = self.tmp / "contributor"
+        git("clone", "-q", "-b", branch, str(self.remotes / f"{REPO}.git"), str(other))
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "follow-up", cwd=other)
+        successor = git("rev-parse", "HEAD", cwd=other)
+        git("push", "-q", "origin", branch, cwd=other)
+        actions = self.run_chain(until=lambda actions: ("merge", "P1") in actions)
+        self.assertEqual(self.reviews(branch), [initial])
+        self.assertIn(("check_ci", "P1"), actions)
+        self.assertEqual(self.merges()[0][1]["sha"], successor)
+
+    def test_failed_local_ci_repairs_from_the_command_output_without_a_second_review(self) -> None:
+        repo = self.cfg["profiles"]["personal"]["repos"][REPO]
+        repo["verify"] = ['test -e "$PWF_REVIEW_DIR/tried" || { touch "$PWF_REVIEW_DIR/tried"; echo repair-me; exit 1; }']
+        self.start()
+        actions = self.run_chain()
+        self.assertTrue(self.loop.done, actions)
+        self.assertEqual(len(self.reviews("feat/one")), 1)
+        self.assertIn(("repair", "P1"), actions)
+        prompts = list((self.ctx.rundir / "sessions").glob("impl_P1-*.prompt"))
+        self.assertTrue(any("repair-me" in prompt.read_text() for prompt in prompts))
 
     def test_a_new_attempt_reviews_the_same_head_again(self) -> None:
         self.cfg["profiles"]["personal"]["repos"][REPO]["auto_merge"] = False
@@ -437,9 +386,9 @@ class PersonalEndToEnd(unittest.TestCase):
 
 
 class MergeGates(unittest.TestCase):
-    """`state.decide` with the personal Policy: per-head decisions, optional CI, the platform's rules."""
+    """`state.decide` with the personal Policy: persistent decisions, candidate CI, the platform's rules."""
 
-    PERSONAL = Policy(require_ci=False, auto_merge=True, review_per_head=True)
+    PERSONAL = Policy(require_ci=False, auto_merge=True, local_ci=True)
 
     @staticmethod
     def claimed(pr):
@@ -459,22 +408,22 @@ class MergeGates(unittest.TestCase):
     def test_no_ci_merges_on_a_pass_for_this_head(self) -> None:
         for ci in ("", "pending", "failure"):
             acts = go(self.claimed(passed(ci_state=ci, merge_state="clean")), policy=self.PERSONAL)
-            self.assertEqual(kinds(acts), ["merge"], ci)
+            self.assertEqual(kinds(acts), ["check_ci"], ci)
 
     def test_ci_enabled_for_the_repository_gates_as_on_company(self) -> None:
-        policy = Policy(require_ci=True, auto_merge=True, review_per_head=True)
-        self.assertEqual(kinds(go(self.claimed(passed(ci_state="failure")), policy=policy)), ["repair"])
-        self.assertEqual(go(self.claimed(passed(ci_state="pending")), policy=policy), [])
+        policy = Policy(require_ci=True, auto_merge=True, local_ci=True)
+        self.assertEqual(kinds(go(self.claimed(passed(ci_state="failure")), policy=policy, local_ci={"P1": "success"})), ["repair"])
+        self.assertEqual(go(self.claimed(passed(ci_state="pending")), policy=policy, local_ci={"P1": "success"}), [])
 
-    def test_a_pass_on_another_head_or_spec_is_no_decision(self) -> None:
+    def test_a_pass_on_another_head_requires_local_ci_and_a_changed_spec_requires_review(self) -> None:
         moved = pull(comments=[rev(1, "PASS", sha=OLD)])
         acts = go(self.claimed(moved), policy=self.PERSONAL)
-        self.assertEqual([(a.kind, a.data) for a in acts], [("review", {"sha": HEAD})])
+        self.assertEqual([(a.kind, a.data) for a in acts], [("check_ci", {})])
         children = {1: child(1, comments=[markers_taken(1, "s" * 40)])}
         other_spec = pull(comments=[mark_review(2, spec="t" * 40)])
         self.assertEqual(kinds(go(snap([plan_pr()], {"P1": other_spec}, children), policy=self.PERSONAL)), ["review"])
         same_spec = pull(comments=[mark_review(2, spec="s" * 40)])
-        self.assertEqual(kinds(go(snap([plan_pr()], {"P1": same_spec}, children), policy=self.PERSONAL)), ["merge"])
+        self.assertEqual(kinds(go(snap([plan_pr()], {"P1": same_spec}, children), policy=self.PERSONAL)), ["check_ci"])
         # company carries a decision to later heads (Spec v2.18i)
         self.assertEqual(kinds(go(snap([plan_pr()], {"P1": pull(comments=[rev(1, "PASS", sha=OLD)])}))), ["merge"])
 
@@ -483,13 +432,9 @@ class MergeGates(unittest.TestCase):
         actions = go(self.claimed(pr), policy=self.PERSONAL)
         self.assertEqual([(a.kind, a.data) for a in actions], [("repair", {"kind": "conflict", "sha": HEAD})])
 
-    def test_a_pass_on_an_older_pr_body_does_not_merge_the_same_head(self) -> None:
-        previous = f"Prior evidence.\n\n{markers.PR_BODY_SYNC}\n"
-        current = f"New evidence.\n\n{markers.PR_BODY_SYNC}\n"
-        pr = pull(body=current, comments=[mark_review(1, body=markers.review_body(previous))])
-        self.assertEqual(kinds(go(self.claimed(pr), policy=self.PERSONAL)), ["review"])
-        pr.comments.append(mark_review(2, body=markers.review_body(current)))
-        self.assertEqual(kinds(go(self.claimed(pr), policy=self.PERSONAL)), ["merge"])
+    def test_a_legacy_review_survives_a_pr_body_edit(self) -> None:
+        pr = pull(body="New evidence", comments=[mark_review(1, body="legacy-digest")])
+        self.assertEqual(kinds(go(self.claimed(pr), policy=self.PERSONAL, local_ci={"P1": "success"})), ["merge"])
 
     def test_fail_then_rework_then_review_of_the_new_head(self) -> None:
         failed = pull(comments=[rev(1, "FAIL")])
@@ -503,21 +448,21 @@ class MergeGates(unittest.TestCase):
     def test_platform_rules_hold_the_merge(self) -> None:
         cases = {"blocked": "rules", "draft": "rules", "behind": "repair", "unknown": None}
         for state, want in cases.items():
-            acts = go(self.claimed(passed(merge_state=state)), policy=self.PERSONAL)
+            acts = go(self.claimed(passed(merge_state=state)), policy=self.PERSONAL, local_ci={"P1": "success"})
             if want == "rules":
                 self.assertEqual([a.data["key"].split(":")[0] for a in acts], ["rules"], state)
             elif want == "repair":
                 self.assertEqual([(a.kind, a.data["kind"]) for a in acts], [("repair", "conflict")], state)
             else:
                 self.assertEqual(acts, [], state)
-        acts = go(self.claimed(passed(merge_state="blocked", needs_approval=True)), policy=self.PERSONAL)
+        acts = go(self.claimed(passed(merge_state="blocked", needs_approval=True)), policy=self.PERSONAL, local_ci={"P1": "success"})
         self.assertEqual([a.data["key"].split(":")[0] for a in acts], ["approval"])
-        self.assertEqual(kinds(go(self.claimed(passed(merge_state="unstable")), policy=self.PERSONAL)),
+        self.assertEqual(kinds(go(self.claimed(passed(merge_state="unstable")), policy=self.PERSONAL, local_ci={"P1": "success"})),
                          ["merge"])
 
     def test_a_repository_without_auto_merge_waits_for_a_person(self) -> None:
-        policy = Policy(require_ci=False, auto_merge=False, review_per_head=True)
-        acts = go(self.claimed(passed(merge_state="clean")), policy=policy)
+        policy = Policy(require_ci=False, auto_merge=False, local_ci=True)
+        acts = go(self.claimed(passed(merge_state="clean")), policy=policy, local_ci={"P1": "success"})
         self.assertEqual([(a.kind, a.data["key"].split(":")[0]) for a in acts], [("notify", "manual-merge")])
 
 
@@ -562,7 +507,10 @@ class PrivilegedMerge(unittest.TestCase):
         self.r["branches"]["feat/a"] = "b" * 40
         ok, out = self.priv().merge(REPO, self.n, "a" * 40)
         self.assertFalse(ok)
-        self.assertIn("head moved", out)
+        self.assertIn("merge candidate changed", out)
+        ok, out = self.priv().merge(REPO, self.n, "b" * 40, base_sha="x" * 40)
+        self.assertFalse(ok)
+        self.assertIn("merge candidate changed", out)
         self.r["items"][self.n]["_state"] = "blocked"
         ok, out = self.priv().merge(REPO, self.n, "b" * 40)
         self.assertFalse(ok)
@@ -604,22 +552,15 @@ class LocalReviewReport(unittest.TestCase):
     def setUp(self) -> None:
         self.d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
-        req = reviewflow.local_request(["me/App#2"], SPEC, "s" * 40, "验收", 5, "b" * 40, "h" * 40, ["make test"])
+        req = reviewflow.local_request(["me/App#2"], SPEC, "s" * 40, "验收", 5, "b" * 40, "h" * 40)
         (self.d / "request.json").write_text(json.dumps(req))
-        self.verify({"head_sha": "h" * 40, "dirty": False, "ok": True,
-                     "results": [{"command": "make test", "exit_code": 0}]})
-
     def report(self, **over):
         rep = {"head_sha": "h" * 40, "spec_sha": "s" * 40, "verdict": "PASS", "summary": "ok", "blockers": [],
                "evidence": ["ran make test"], **over}
         (self.d / "report.json").write_text(json.dumps(rep))
 
-    def verify(self, value):
-        (self.d / "verify.json").write_text(json.dumps(value))
-
-    def conclude(self, expected=("make test",)):
-        return reviewflow.conclude_local(self.d / "request.json", self.d / "report.json", self.d / "verify.json",
-                                         list(expected))
+    def conclude(self):
+        return reviewflow.conclude_local(self.d / "request.json", self.d / "report.json")
 
     def test_a_report_is_bound_to_its_head_and_spec(self) -> None:
         self.report()
@@ -631,27 +572,6 @@ class LocalReviewReport(unittest.TestCase):
         self.report(extra=1)
         with self.assertRaises(reviewflow.ReviewInvalid):
             self.conclude()
-
-    def test_failed_or_stale_local_verification_turns_a_pass_into_a_fail(self) -> None:
-        self.report()
-        for bad in ({"head_sha": "o" * 40, "dirty": False, "results": []},
-                    {"head_sha": "h" * 40, "dirty": True, "results": []},
-                    {"head_sha": "h" * 40, "dirty": False, "results": [{"command": "make test", "exit_code": 2}]}):
-            self.verify(bad)
-            result = self.conclude()
-            self.assertEqual(result["verdict"], "FAIL", bad)
-            self.assertTrue(result["blockers"])
-        (self.d / "verify.json").unlink()
-        self.assertEqual(self.conclude()["verdict"], "FAIL")
-
-    def test_a_record_that_skipped_the_configured_commands_or_is_not_ok_fails(self) -> None:
-        self.report()
-        self.verify({"head_sha": "h" * 40, "dirty": False, "ok": True, "results": []})      # forged: nothing ran
-        self.assertEqual(self.conclude()["verdict"], "FAIL")
-        self.verify({"head_sha": "h" * 40, "dirty": False, "ok": False,
-                     "results": [{"command": "make test", "exit_code": 0}]})
-        self.assertEqual(self.conclude()["verdict"], "FAIL")
-
 
 class ConfirmBeforeClosing(unittest.TestCase):
     def test_an_issue_closes_only_when_every_plan_pr_naming_it_is_merged_on_the_forge(self) -> None:

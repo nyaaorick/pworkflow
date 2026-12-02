@@ -389,9 +389,9 @@ def verify_commands(eff: Dict[str, Any], repo: str) -> List[str]:
 def policy(eff: Dict[str, Any], repo: str) -> Dict[str, Any]:
     """The Policy fields a profile sets for one repository. Company: CI required, merge allowed, one review per PR
     carried to later heads (Spec v2.18i). Personal: CI only where `repos[<repo>].ci` is true, merge only where
-    `repos[<repo>].auto_merge` is true, a decision binds to its head and Spec SHA."""
+    `repos[<repo>].auto_merge` is true, local CI must pass on the current merge candidate."""
     if eff.get("platform", "gitea") != "github":
-        return {"require_ci": True, "auto_merge": True, "review_per_head": False}
+        return {"require_ci": True, "auto_merge": True, "local_ci": False}
     rs = repo_settings(eff, repo)
     return {"require_ci": rs.get("ci") is True, "auto_merge": rs.get("auto_merge") is True,
-            "review_per_head": True}
+            "local_ci": True}

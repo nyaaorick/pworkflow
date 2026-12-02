@@ -353,7 +353,7 @@ class InRepositorySpecPromptTest(Base):
     """Personal prompts name a Spec kept in the repository's own `spec/`, and tell the reviewer that the PR's own edits
     to it are judged, not obeyed; the same prompts without `spec_dir` are unchanged."""
 
-    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 7, "ACCEPTANCE": "验收", "VERIFY": ["make test"]}
+    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 7, "ACCEPTANCE": "验收"}
 
     def personal(self, **extra):
         ctx = reviewer_ctx()
@@ -363,12 +363,12 @@ class InRepositorySpecPromptTest(Base):
         return ctx
 
     def test_the_reviewer_judges_the_prs_own_spec_changes_against_the_claimed_spec(self):
-        text = prompts.local_reviewer(self.personal(spec_dir="spec"), self.REQUEST, "/r.json", "/c.json", "/v.json")
+        text = prompts.local_reviewer(self.personal(spec_dir="spec"), self.REQUEST, "/r.json", "/c.json")
         self.assertAll(text, "the `spec/` directory of me/App at `cccccccccccc`",
                        "/w/spec/me__App/c~spec/spec/roadmap.md", "never against the PR's own `spec/`",
                        "relaxes a rule this PR would otherwise break")
         self.assertNotIn("change it only where", text)                       # the reviewer edits nothing
-        whole = prompts.local_reviewer(self.personal(), self.REQUEST, "/r.json", "/c.json", "/v.json")
+        whole = prompts.local_reviewer(self.personal(), self.REQUEST, "/r.json", "/c.json")
         self.assertNotIn("spec/` directory", whole)
         self.assertNotIn("never against the PR's own", whole)
         self.assertIn("personal Spec me/App at `cccccccccccc`, checked out at", whole)
@@ -388,7 +388,7 @@ class InRepositorySpecPromptTest(Base):
 class ReviewerShareTest(Base):
     """The personal reviewer judges a plan PR on its share when the plan splits an Issue across PRs."""
 
-    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 8, "ACCEPTANCE": "1. index under 50 ms", "VERIFY": []}
+    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 8, "ACCEPTANCE": "1. index under 50 ms"}
 
     def ctx(self, **extra):
         ctx = reviewer_ctx()
@@ -399,7 +399,7 @@ class ReviewerShareTest(Base):
 
     def test_a_partial_pr_is_judged_on_its_part(self):
         text = prompts.local_reviewer(self.ctx(partial_issues=[3], plan_summary="- P6 search index (issues [3], after ['P1']): not started"),
-                                      self.REQUEST, "/r.json", "/c.json", "/v.json")
+                                      self.REQUEST, "/r.json", "/c.json")
         self.assertAll(text, "Plan PR P1: shared test stand-in", "Manager's brief: only the in-memory Dexie stand-in",
                        "The plan splits #3 across several PRs", "- P6 search index", "is not a blocker here",
                        "A regression always is", "still works as it did at the base",
@@ -407,7 +407,7 @@ class ReviewerShareTest(Base):
         self.assertNotIn("every acceptance criterion applies", text)
 
     def test_a_pr_that_delivers_its_issues_whole_is_judged_on_all_of_them(self):
-        text = prompts.local_reviewer(self.ctx(), self.REQUEST, "/r.json", "/c.json", "/v.json")
+        text = prompts.local_reviewer(self.ctx(), self.REQUEST, "/r.json", "/c.json")
         self.assertIn("on GitHub in English, the chain's language", text)
         self.assertIn("It delivers all of its Issues: every acceptance criterion applies.", text)
         self.assertNotIn("is not a blocker here", text)

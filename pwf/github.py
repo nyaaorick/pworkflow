@@ -397,9 +397,6 @@ class GitHub:
     def set_pr_state(self, repo: str, n: int, state: str) -> Dict[str, Any]:
         return self._pr(self.request("PATCH", f"/repos/{repo}/pulls/{n}", {"state": state}))
 
-    def set_pr_body(self, repo: str, n: int, body: str) -> Dict[str, Any]:
-        return self._pr(self.request("PATCH", f"/repos/{repo}/pulls/{n}", {"body": body}))
-
     def approval_needed(self, repo: str, number: int, base: str, author: str) -> bool:
         """Whether the base branch's rules (rulesets or classic protection) want more approving reviews than the PR
         has. Only approvals by someone other than the author count; pworkflow never approves its own PR."""

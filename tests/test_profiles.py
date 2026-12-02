@@ -98,13 +98,13 @@ class Config(unittest.TestCase):
     def test_repository_rules_per_profile(self) -> None:
         company, personal = profiles.effective(self.cfg, "company"), profiles.effective(self.cfg, "personal")
         self.assertEqual(profiles.policy(company, "Calc/App"),
-                         {"require_ci": True, "auto_merge": True, "review_per_head": False})
+                         {"require_ci": True, "auto_merge": True, "local_ci": False})
         self.assertEqual(profiles.policy(personal, "me/App"),
-                         {"require_ci": False, "auto_merge": True, "review_per_head": True})
+                         {"require_ci": False, "auto_merge": True, "local_ci": True})
         self.assertEqual(profiles.policy(personal, "me/lib"),             # names match without case
-                         {"require_ci": True, "auto_merge": False, "review_per_head": True})
+                         {"require_ci": True, "auto_merge": False, "local_ci": True})
         self.assertEqual(profiles.policy(personal, "me/Other"),
-                         {"require_ci": False, "auto_merge": False, "review_per_head": True})
+                         {"require_ci": False, "auto_merge": False, "local_ci": True})
         self.assertEqual((profiles.merge_method(personal, "me/App"), profiles.merge_method(personal, "me/Lib")),
                          ("squash", "rebase"))
 

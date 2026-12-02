@@ -6,7 +6,6 @@ Only comments written by the operator login count; others may forge markers (sta
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -15,16 +14,6 @@ from .model import Comment, Plan
 _MARK = re.compile(r"<!--\s*pwf:([a-z][a-z-]*)((?:\s+[A-Za-z_]+=[^\s<>]*)*)\s*-->")
 _FIELD = re.compile(r"([A-Za-z_]+)=([^\s<>]*)")
 _PLAN_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
-PR_BODY_SYNC = "<!-- pwf:body-sync -->"
-
-
-def review_body(body: str) -> str:
-    """Reports made before an automated body update remain valid for legacy PRs."""
-    if PR_BODY_SYNC not in body:
-        return ""
-    return hashlib.sha256(body.strip().encode()).hexdigest()
-
-
 def fmt(kind: str, /, **fields: object) -> str:
     if not re.fullmatch(r"[a-z][a-z-]*", kind):
         raise ValueError(f"bad marker kind {kind!r}")

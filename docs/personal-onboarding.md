@@ -12,15 +12,15 @@ then the steps for Agent Heron as a worked example. Background: README § Profil
    GitHub repository (`spec_repo`). A worker sees only two things: the target repository's worktree and the copy of
    the Spec. Anything else it must follow, such as another repository's interface contract, has to be in one of
    them.
-3. **No project rule contradicts the flow.** pworkflow pushes branches, opens pull requests, merges a reviewed head
+3. **No project rule contradicts the flow.** pworkflow pushes branches, opens pull requests, merges a locally checked head after independent review
    and comments on Issues. Implementers and reviewers read the project's AGENTS.md, CLAUDE.md and Spec, and they
    follow what those say. So a rule such as "do not push" or "commit locally only" must change first.
 4. **The profile is configured** in `config.json` under `profiles.personal` (format: README § Setup).
    - `operator` is the GitHub login of the token.
    - `secrets_file` is a file holding `{"github": {"token": "…"}}`, mode 600.
    - The Spec (`spec_dir` or `spec_repo`), and `memory_repo` when there is no Spec repository.
-   - An entry in `repos` for each repository that may be merged automatically (`auto_merge`), with its `verify`
-     commands.
+   - An entry in `repos` for each repository that may be merged automatically (`auto_merge`), with its local `verify`
+     commands. When omitted, pworkflow generates a runtime script that checks the diff for whitespace errors.
 5. **The token can do what the loop does.** Use a fine-grained token owned by the operator account, with access to
    the target repositories and the Spec and memory repositories.
 

@@ -219,7 +219,7 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
             if _claims_ready(c, p, claim):
                 c.starts.append((p, claim))
     else:
-        claim = c.to_claim(p) if c.policy.review_per_head else []
+        claim = c.to_claim(p) if c.policy.local_ci else []
         if claim:
             # An adopted GitHub PR can already be open when its Issue enters the chain.
             if all(c.after_done(d) for d in p.after) and _claims_ready(c, p, claim):
@@ -246,12 +246,12 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     if c.local.unpushed.get(p.id):
         c.plain.append(Action("push_open_pr", p.id, "local head not on the remote"))
         return
-    if p.id in c.local.pending_pr_bodies:
-        c.plain.append(Action("sync_pr_body", p.id, "publish the repair's updated PR body"))
-        return
     head, a, limit, pol = pr.head_sha, p.attempt, c.policy.max_repairs, c.policy
     reviews = [f for _, f in c.marks(pr, "review", pr=p.id, attempt=a)
                if f.get("verdict") in ("PASS", "CONDITIONAL", "FAIL")]
+    if pol.local_ci:
+        spec = intake.pr_spec(c.snap, p)
+        reviews = [f for f in reviews if not spec or f.get("spec", spec) == spec]
     fails = sum(1 for f in reviews if f["verdict"] == "FAIL")
     last = reviews[-1] if reviews else None
 
@@ -261,27 +261,15 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         else:
             c.cands.append((rank, Action(kind, p.id, reason, data)))
 
-    def repair(kind: str) -> None:
+    def repair(kind: str, **extra) -> None:
         n = len(c.marks(pr, "repair", pr=p.id, attempt=a, kind=kind))
-        candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head}, over=n >= limit)
+        candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head, **extra}, over=n >= limit)
 
-    if pol.review_per_head and pr.mergeable is False:
+    if pol.local_ci and pr.mergeable is False:
         repair("conflict")
         return
 
-    if pol.review_per_head:             # personal: a decision holds only for its head and Spec SHA
-        spec = intake.pr_spec(c.snap, p)
-        body = markers.review_body(pr.body)
-        current = [f for f in reviews if f.get("sha") == head and (not spec or f.get("spec", spec) == spec)
-                   and f.get("body", "") == body]
-        last = current[-1] if current else None
-        if last is None:
-            candidate(1, "review", "no decision for this head", {"sha": head}, over=fails > limit)
-            return
-        if last["verdict"] == "FAIL":
-            candidate(0, "repair", "repair review", {"kind": "review", "sha": head}, over=fails > limit)
-            return
-    elif last is None or (last["verdict"] == "FAIL" and fails <= limit and last.get("sha") != head):
+    if last is None or (last["verdict"] == "FAIL" and fails <= limit and last.get("sha") != head):
         candidate(1, "review", "no decision for this head", {"sha": head})
         return
     elif last["verdict"] == "FAIL":
@@ -291,6 +279,10 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         repair("conflict")
     elif pr.mergeable is None:
         return
+    elif pol.local_ci and c.local.local_ci.get(p.id) == "failure":
+        repair("ci", local=True)
+    elif pol.local_ci and c.local.local_ci.get(p.id) != "success":
+        c.plain.append(Action("check_ci", p.id, "local CI required for this merge candidate"))
     elif pol.require_ci and pr.ci_state in ("failure", "error"):
         if c.snap.main_ci in ("failure", "error") and not p.main_fix:
             return                      # a red main fails every PR's CI: only its fix repairs; the rest wait for green
@@ -313,7 +305,7 @@ def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     if c.policy.require_ci and c.snap.main_ci in ("failure", "error") and not p.main_fix:
         text = f"CI is failing on the default branch of {p.repo}. The merge for plan PR {p.id} is on hold."
         c.plain.append(Action("notify", p.id, "main is red, merge held", {"key": f"main-red:{p.repo}", "text": text}))
-    elif pr.merge_state == "behind":    # the rules want the branch up to date with its base: merge it in, review again
+    elif pr.merge_state == "behind":    # the rules want the branch up to date with its base: merge it in and check CI
         n = len(c.marks(pr, "repair", pr=p.id, attempt=p.attempt, kind="conflict"))
         if n >= c.policy.max_repairs or c.failed(p, ("implementer", "reviewer")):
             c.triage.append(p)
@@ -338,8 +330,7 @@ def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         c.plain.append(Action("notify", p.id, "auto-merge not allowed for the repository",
                               {"key": f"manual-merge:{p.id}:{short}", "text": text}))
     elif p.id not in c.local.merge_held:
-        c.plain.append(Action("merge", p.id, "decision holds, CI green" if c.policy.require_ci
-                              else "decision holds on this head", {"sha": head}))
+        c.plain.append(Action("merge", p.id, "decision holds, CI green", {"sha": head}))
 
 
 # ---- slots ----------------------------------------------------------------------------------------------------
