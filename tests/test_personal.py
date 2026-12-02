@@ -245,6 +245,18 @@ class PersonalEndToEnd(unittest.TestCase):
             self.assertNotIn("<memory>", text)
         self.assertEqual(self.notes, [])
 
+    def test_minimal_review_uses_bundled_gate_without_seeding_delivery_branches(self):
+        self.cfg["profiles"]["personal"]["repos"][REPO]["minimal_review"] = True
+        self.start()
+        self.run_chain(until=lambda _: bool(self.merges()))
+        self.assertTrue(self.merges())
+        remote = str(self.remotes / f"{REPO}.git")
+        self.assertEqual(git("--git-dir", remote, "ls-tree", "main", "docs/review.py"), "")
+        prompt = next((self.ctx.rundir / "sessions").glob("review_*.prompt")).read_text()
+        self.assertIn("concrete functional blocker", prompt)
+        self.assertNotIn("question.md", prompt)
+        self.assertNotIn("<acceptance>", prompt)
+
     def test_scaffold_does_not_turn_an_empty_worker_delivery_into_a_pr(self) -> None:
         (self.ctx.rundir / "empty-worker").touch()
         actions = self.run_chain(ticks=6)

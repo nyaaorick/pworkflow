@@ -44,7 +44,7 @@ requests (write) and Commit statuses and Checks (read) on those repositories, Co
 repository and Issues (write) on `memory_repo`; the full table is in docs/personal-onboarding.md.
 
 Personal projects keep their review script in `docs/review.py`. When the project lacks it, pworkflow includes a
-standalone default in the next managed delivery. Set `seed_review_gate` to `false` in the repository settings to use the bundled gate without adding a commit to delivery branches. The first review uses the shipped default. Later reviews run the
+standalone default in the next managed delivery. Set `seed_review_gate` to `false` in the repository settings to use the bundled gate without adding a commit to delivery branches. With `minimal_review: true`, the personal runner always uses the bundled gate, skips seeding, and requests one short functional review. The first review uses the shipped default. Later reviews run the
 project version from the PR base recorded at review start. The same script handles both phases in the project checkout:
 `prepare REQUEST` prints reviewer instructions, and `conclude REQUEST REPORT` validates the report and prints
 `{"verdict":"PASS"}` or `{"verdict":"FAIL"}`. A nonzero exit rejects the input.

@@ -771,7 +771,8 @@ class Loop:
 
     def seed_project_gate(self, p: PlanPR, checkout: Path, base: str) -> bool:
         """A collision goes through the existing worker question path without modifying author files."""
-        if not profiles.repo_settings(self.cfg, p.repo).get("seed_review_gate", True):
+        settings = profiles.repo_settings(self.cfg, p.repo)
+        if settings.get("minimal_review") or not settings.get("seed_review_gate", True):
             return False
         try:
             return self.ctx.work.seed_project_review(p.repo, checkout, base, reviewflow.DEFAULT_GATE.read_bytes(),
@@ -782,7 +783,8 @@ class Loop:
 
     def project_gate(self, command: str, p: PlanPR, base_sha: str, req: Path, *args: Path) -> str:
         checkout = self.ctx.work.worktree_path(p.repo, p.branch)
-        source = self.ctx.work.project_review_source(checkout, base_sha)
+        source = (None if profiles.repo_settings(self.cfg, p.repo).get("minimal_review")
+                  else self.ctx.work.project_review_source(checkout, base_sha))
         if source is None:
             source = reviewflow.DEFAULT_GATE.read_bytes()
         return reviewflow.project_gate(source, command, req, checkout,
@@ -816,7 +818,9 @@ class Loop:
     def start_review(self, snap: Snapshot, p: PlanPR, pr: PullRequest) -> None:
         if self.conclude_review(p, pr, pr.head_sha, p.attempt, snap):   # a finished reviewer's result on disk
             return
-        guide = profiles.repo_settings(self.cfg, p.repo).get("review_guide") if self.local_review else None
+        settings = profiles.repo_settings(self.cfg, p.repo) if self.local_review else {}
+        minimal = settings.get("minimal_review", False)
+        guide = settings.get("review_guide") if not minimal else None
         review_guide = ""
         if guide:
             review_guide = Path(guide).expanduser().read_text(encoding="utf-8").strip()
@@ -853,15 +857,19 @@ class Loop:
                     return
                 request["REPAIR"] = previous
             (d / "gate-base").write_text(pr.base_sha, encoding="ascii")
-            request["QUESTION_FILE"] = str(d / "question.md")
+            if minimal:
+                request["MINIMAL_REVIEW"] = p.title
+            else:
+                request["QUESTION_FILE"] = str(d / "question.md")
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
             try:
                 instructions = self.project_gate("prepare", p, pr.base_sha, d / "request.json")
             except reviewflow.ReviewInvalid as exc:
                 (self.prdir(p.id) / "question.md").write_text(f"Project review gate needs attention: {exc}")
                 return
-            prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
-                                            review_guide=review_guide, project_instructions=instructions)
+            prompt = instructions if minimal else prompts.local_reviewer(
+                ctx, request, str(d / "report.json"), str(d / "conditions.json"),
+                review_guide=review_guide, project_instructions=instructions)
         else:
             request = reviewflow.build_request(", ".join(refs), ctx["spec_sha"], acceptance, versions)
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))

@@ -35,6 +35,19 @@ def validate(req, rep):
 def main(args):
     request = json.loads(Path(args[1]).read_text(encoding="utf-8"))
     if args[0] == "prepare" and len(args) == 2:
+        if "MINIMAL_REVIEW" in request:
+            repair = request.get("REPAIR") or {}
+            head = request["HEAD_SHA"]
+            diff = (f"{repair['previous_head']} {head}" if repair else f"{request['BASE_SHA']}...{head}")
+            directory = Path(args[1]).parent
+            print(f"Read-only review: {request['MINIMAL_REVIEW']}. Inspect the relevant change with git diff {diff}. "
+                  "PASS unless the diff shows a concrete functional blocker. Skip style, scope policing, repeat tests "
+                  "and unavailable device checks. For repairs focus on the previous blocker. "
+                  f"Read {args[1]} only if needed for acceptance or repair details. "
+                  f"Write {directory / 'report.json'} as JSON: head_sha={head}, spec_sha={request['SPEC_SHA']}, "
+                  "verdict=PASS or FAIL, summary=one short sentence, blockers=[] or a specific defect, "
+                  "evidence=[one changed path and brief observation]. Both lists contain strings. Exit.")
+            return
         print("Review in English. Follow the normal entry point through the one or two highest-risk changed "
               "behaviors or interfaces and their nearest affected callers. Support each finding with a concrete "
               "changed file path and observed behavior or focused check. Scope structural feedback to the changed paths.")
