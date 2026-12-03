@@ -157,7 +157,7 @@ detection uses the plan's predicted files until a branch exists, then its real `
 
 | Level | Situation | Handling |
 |---|---|---|
-| Prevention | Planning | Conflict groups, small PRs, merge as soon as green. Other people's open PRs on the same files push ours later or around them. |
+| Prevention | Planning | Conflict groups, PRs of 800 to 1,200 lines, merge as soon as green. Other people's open PRs on the same files push ours later or around them. |
 | Mechanical | Main moved (our merge, another chain, a teammate) | The loop checks each open PR's `mergeable` and CI after main changes. A conflict or red CI starts a repair session on that PR: merge main into the branch (forward only, never force-push), resolve, run the affected checks, push. |
 | Semantic or repeated | Two failed repairs, or someone else's change invalidates the PR's approach | Escalate to the manager: re-plan, rebuild on the new design, or attention. |
 
@@ -176,6 +176,13 @@ through the normal flow. The user is notified, not asked.
   in the chain's language, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
   review never opens it twice. Those new Issues wake the manager, which re-plans and adds PRs. **Fail**: acceptance
   `unmet` or a blocker; the PR goes back for repair.
+- PR size (user 2026-12-03, `size.py`): plans aim for 800 to 1,200 changed lines without tests, documentation, lock and
+  generated files (`policy.pr_lines_min`, `pr_lines_max`); small Issues of one module share a PR. Estimates (`lines`)
+  and real sizes are advice and a record (`run/<chain>/sizes.json`), never a gate. Above `pr_lines_oversize` (2,400) the
+  manager judges the PR once before its first review (`oversize:<id>`, `size-ok`); after two unanswered tries it is
+  reviewed as it is.
+- Review follow-ups are collected: a plan PR with `hold` starts once nothing else is moving, when other work waits for
+  it, or when the manager releases it.
 - A failed review names its next step (user 2026-12-02): `fix` starts a repair; `redesign` and `environment` wake the
   manager without one. The reviewer writes it to `action.json` beside the report, so report schemas stay as they are;
   a missing or malformed file means `fix`. A second `environment` stop goes to the user.

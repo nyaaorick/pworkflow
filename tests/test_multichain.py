@@ -224,7 +224,7 @@ class TestInflightAndTwoChainCoordination(unittest.TestCase):
             fetch=lambda r: None,
             head=lambda p: "0" * 40,
             ahead=lambda p, b="origin/main": 0,
-            changed_files=lambda p, b="origin/main": [],
+            changed_files=lambda p, b="origin/main": [], code_lines=lambda *a, **k: 0,
             unpushed=lambda p, b: False,
             foreign=lambda p, b: False,
             dirty=lambda p: False,

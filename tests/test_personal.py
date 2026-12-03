@@ -42,6 +42,13 @@ case "$PWF_SESSION" in
       git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "empty repair"
       exit 0
     fi
+    if [ -f "$PWF_PRDIR/../../big-once" ]; then             # five lines of code; the .txt and test file do not count
+      rm -f "$PWF_PRDIR/../../big-once"
+      mkdir -p src tests
+      printf '1\n2\n3\n4\n5\n' > src/big.py
+      printf '1\n2\n3\n4\n5\n6\n' > tests/test_big.py
+      git add -- src/big.py tests/test_big.py
+    fi
     echo "$PWF_SESSION" >> "work-$(echo "$PWF_SESSION" | tr ':' '-').txt"
     git add -- work-*.txt
     if [ -f "$PWF_PRDIR/../../edit-spec-once" ]; then        # this PR also changes the repository's own Spec
@@ -529,6 +536,21 @@ class PersonalEndToEnd(unittest.TestCase):
         (self.ctx.rundir / "fail-always").unlink()
         self.run_chain(ticks=30, until=lambda _: bool(self.merges()))
         self.assertEqual([n for n, _ in self.merges()][:1], [self.pr_number("feat/one")])
+
+    def test_an_oversized_pr_waits_for_the_manager_once_and_its_size_is_recorded(self) -> None:
+        self.cfg["policy"] = {"pr_lines_oversize": 2}
+        self.start()
+        (self.ctx.rundir / "big-once").touch()
+        seen = self.run_chain(until=lambda _: "oversize:P1" in getattr(
+            self.loop.sessions.running().get("manager"), "kind", ""))
+        self.assertNotIn(("review", "P1"), seen)
+        ops.size_ok(self.ctx, "P1", "one outcome")
+        seen = self.run_chain(until=lambda _: bool(self.merges()))
+        self.assertIn(("review", "P1"), seen)
+        sizes = json.loads((self.ctx.rundir / "sizes.json").read_text())
+        self.assertEqual(sizes["P1"], {"estimated": 0, "actual": 5})
+        prompts = [f.read_text() for f in (self.ctx.rundir / "sessions").glob("manager-*.prompt")]
+        self.assertTrue(any("800 to 1200 changed lines" in t for t in prompts))
 
     def test_a_malformed_next_step_is_an_ordinary_repair(self) -> None:
         (self.ctx.rundir / "fail-once").touch()

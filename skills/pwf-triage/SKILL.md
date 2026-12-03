@@ -33,6 +33,8 @@ Failed reviews count across attempts and across the PRs a PR `replaces`, also un
 
 Never close a PR; only a person does. Prefer to continue on the same PR and branch. When you drop one that is open, comment on it: why it is dropped, which plan PR or Issue replaces it, what on the branch is worth keeping, and that closing it is the user's decision. Name every PR left open this way in the plan-put summary.
 
+`oversize:<id>`: the PR is written but not reviewed. Keep it (`size-ok`) when it is one outcome, or when a split would redo finished work; that is the usual answer. Split it only when independent outcomes can be moved to their own branches as they are, with PRs that `replaces` it.
+
 ## 3. Worker questions
 
 The question text is in the snapshot's `questions`. Apply the goal-or-path test of pwf-plan §3. A path question: choose the smallest reversible option inside the root's fence, and write the decision with its reason into that PR's `notes`. If it changes what "done" means, write it into the Issue too, because the reviewer reads the Issue. A goal question: the same, take your most recommended option and write it into the Issue; attention only if the answer needs a person's action. A question alone is no reason to bump `attempt`.

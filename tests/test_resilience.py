@@ -767,7 +767,7 @@ class TestPlanPutBasis(unittest.TestCase):
         plan_file = tmp / "p.json"
         plan_file.write_text('{"prs": []}')
         seen = {}
-        fake_ctx = SimpleNamespace(chain="O/R#1")
+        fake_ctx = SimpleNamespace(chain="O/R#1", cfg={})
         with mock.patch.object(ops, "load", return_value=fake_ctx), \
              mock.patch.object(ops, "plan_put", side_effect=lambda c, t, s, basis="": (seen.update(basis=basis), Plan(prs=[], v=2))[1]):
             buf = io.StringIO()

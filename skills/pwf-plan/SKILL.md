@@ -1,6 +1,6 @@
 ---
 name: pwf-plan
-description: Cut a pworkflow chain into small, independently verifiable PRs at the `start` event and re-plan it on `issues-changed`. Use in every manager session that writes or revises the plan.
+description: Cut a pworkflow chain into independently verifiable PRs of a reviewable size at the `start` event and re-plan it on `issues-changed`. Use in every manager session that writes or revises the plan.
 ---
 
 # pwf-plan
@@ -16,13 +16,15 @@ Events `start` and `issues-changed`. You are the chain's tech lead. The publishe
 
 ## 2. Cut the PRs
 
-A PR is one outcome a reviewer can verify alone: describable in one sentence without "and", acceptance checkable by a command or an observable behaviour, green without a later PR.
+A PR is one module's outcome a reviewer can verify alone: describable in one sentence, acceptance checkable by a command or an observable behaviour, green without a later PR.
 
-- Small beats big. Split a PR that spans more than one area or carries more than about five acceptance checks. One PR may deliver several tiny Issues (one `Closes` each); a large Issue becomes several PRs and closes with the last.
+- Size: aim for the range in your prompt (800 to 1,200 changed lines unless configured), added plus deleted, without tests, documentation, lock and generated files. Put the estimate in `lines`. Every PR costs full CI runs, before and after its merge, so combine small Issues of one module up to that size (one `Closes` each). In one chain of 97 merged PRs, 801 to 1,200 lines used as little CI per line as 1,600 and passed first time three times in four; none above 1,600 did, and 28 PRs under 200 lines took a fifth of all CI.
+- Never pad. Unrelated changes stay apart even when both are small, and an urgent fix (security, data loss, a red main, a blocker of other work) goes alone at once.
+- Split what you expect to exceed the range before it starts, by outcomes that can be verified alone; a large Issue becomes several PRs and closes with the last. Never split finished work because it came out larger: the real size is recorded in `sizes` of the snapshot, so estimate the next PR of that module better. Only `oversize:<id>` asks you to judge one.
 - Subtract before you add. Removal or simplification the change needs is its own first PR.
 - Shared foundations first: types, schemas, API shapes, fixtures, a test harness, helpers used by two or more PRs. If the chain's acceptance needs a harness that does not exist, it is PR one. Put the chosen shape in that PR's `notes` as names, signatures and who owns which state, never code. For a contested shape sketch two and take the one where each piece of state has one owner and callers need to know least.
 - Independent areas in parallel: no `after`, different `group`, disjoint `files`. Put the riskiest unknown early, so a failure shows while little depends on it.
-- `after` only for a real dependency: B cannot compile, test or behave without A's merged code. Preference is not a dependency. Nothing stacks, so every `after` costs a full implement, review and merge cycle: keep the graph wide and shallow. If B needs only A's interface, make the interface a small first PR.
+- `after` only for a real dependency: B cannot compile, test or behave without A's merged code. Preference is not a dependency. Nothing stacks, so every `after` costs a full implement, review and merge cycle: keep the graph wide and shallow. If B needs only A's interface, make the interface its own first PR.
 - Separate before serialising. Shape PRs to own disjoint files. `files` lists the directories or files a PR will touch, and overlapping PRs never run together. `group` (name the area) covers what `files` cannot show: a lockfile, a generated file, a route registry or index file, an i18n catalogue, semantic coupling. PRs that must touch such a file share a group, or the file gets its own early PR.
 - Plan order is start priority. `parallel` counts implementers and reviewers together and is the user's setting: keep the value of the published plan (5 since user 2026-11-25); a new chain starts at 3.
 - Leave `cli` and `model` empty unless a PR is unusually hard or the root names a CLI.
@@ -41,7 +43,7 @@ Start from the published plan and apply only the difference; running it twice mu
 
 - A PR that takes over another PR's work names it in `replaces`, even under a new Issue. A PR with failed reviews that nothing takes over goes into the top-level `retired` list.
 - Never delete or renumber a PR already started or merged: keep its `id`, `branch` and `issues` (the loop finds a PR by branch and closes Issues from merged PRs). PRs not yet started may be reshaped freely, and a dropped PR's id is never reused.
-- Place each new Issue, including follow-ups a reviewer opened for its conditions: those sharing files go into one PR, otherwise by area, after the PR they refine.
+- Place each new Issue. Review follow-ups are collected, one PR per module: add the Issue to that module's PR with `hold: true`, or start one, with `after` naming the PR it refines. Set `hold` to false when the module is complete or its `lines` reach the range; the loop starts held PRs itself once nothing else is moving. Two follow-ups of one cause become one Issue. Urgent ones are never held.
 - An Issue edited under an open PR: record the change in `notes` and bump `attempt`, so the PR is reviewed again against the new scope. Leave other PRs in flight alone.
 - Closed and `pwf/skip` Issues count as done: re-plan what depended on them. A merge closes Issues too, so the change that woke you may be only that; then change nothing.
 - Never close a PR; only a person does. A PR dropped from the plan stops, and its open PR stays open: comment on it in the chain's language why it is dropped, what replaces it and that closing it is the user's decision, and name it in the plan-put summary. Close or re-home each Issue it carried. Never leave an open Issue without a PR.

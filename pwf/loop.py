@@ -245,6 +245,7 @@ class Loop:
                     self.log(f"main infra rerun failed: {exc}")
         local = self.local_facts(snap)
         self._tick_local = local
+        self.record_sizes(snap)               # before a merge removes the worktree it is measured in
         if active:
             self._write_inflight(snap, local)
         else:
@@ -443,6 +444,10 @@ class Loop:
                 if self.local_review and pr is None and not lf.files[p.id]:
                     lf.delivered[p.id] = False
                 lf.unpushed[p.id] = self.ctx.work.unpushed(path, p.branch)
+                try:                              # advice: its trouble must not cost the other facts
+                    lf.lines[p.id] = self.ctx.work.code_lines(path, base)
+                except TICK_ERRORS as exc:
+                    self.log(f"size of {p.id} unknown: {exc}")
                 if pr is not None and pr.state == "open":
                     foreign = self.ctx.work.foreign(path, p.branch)
                     if foreign and self.policy.local_ci and not self.ctx.work.dirty(path):
@@ -643,10 +648,12 @@ class Loop:
                              for e in events if e.startswith("question:")
                              and (self.prdir(e.split(":", 1)[1]) / "question.md").exists()}
         dump["peer_chains"] = self.peer_chains()
+        dump["sizes"] = self.record_sizes(snap)
         snap_path.write_text(json.dumps(dump, ensure_ascii=False, indent=1))
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
-               "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA, **self.platform_ctx(self.spec_tree)}
+               "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA,
+               "pr_lines": (self.policy.pr_lines_min, self.policy.pr_lines_max, self.policy.pr_lines_oversize), **self.platform_ctx(self.spec_tree)}
         env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path), "PWF_PROFILE": self.ctx.profile,
                "PYTHONPATH": str(ops.HOME), "PWF_SNAPSHOT_BASIS": snap.fingerprint}
         if self.ctx.shadow:
@@ -659,6 +666,18 @@ class Loop:
             self.save_manager_runs({**runs, **{k: runs.get(k, 0) + 1 for k in keys}})
         else:
             self.notifier.send("no-cli:manager", "No CLI is available for the manager. Check installation and quotas.")
+
+    def record_sizes(self, snap: Snapshot) -> Dict[str, dict]:
+        """Each PR's estimated and real size, kept after its worktree is gone so the manager can learn from it.
+        Information only: no decision reads this file."""
+        path = self.rundir / "sizes.json"
+        sizes = self._json(path)
+        lines = self._tick_local.lines if self._tick_local is not None else {}
+        for p in snap.plan.prs if snap.plan else []:
+            if lines.get(p.id):
+                sizes[p.id] = {"estimated": p.lines, "actual": lines[p.id]}
+        self._write_json_atomic(path, sizes)
+        return sizes
 
     def worker_ctx(self, snap: Snapshot, p: PlanPR) -> dict:
         self.ctx.work.fetch(p.repo)

@@ -26,7 +26,7 @@
     }
   },
   "tick_seconds": 60,
-  "policy": {"max_repairs": 2, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
+  "policy": {"max_repairs": 2, "max_failed_reviews": 4, "pr_lines_min": 800, "pr_lines_max": 1200, "pr_lines_oversize": 2400, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
   "timeouts": {"manager": 1800, "implementer": 5400, "reviewer": 2700},
   "clis": {
     "agy": {

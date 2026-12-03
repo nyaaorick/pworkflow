@@ -1,6 +1,6 @@
 """`pwf` command line. Instance: run, status, web, doctor, say, adopt, profile. Manager commands (PWF_CHAIN from the
 environment or --chain): snapshot, api, plan-put, ack, child-new, child-add, attention, memory-add, memory-merge,
-retro-done.
+size-ok, retro-done.
 
 Profiles: `company` (Gitea) and `personal` (GitHub). `--profile` picks one for this command; otherwise $PWF_PROFILE,
 then the profile a chain was started under, then the active profile (`pwf profile use NAME`)."""
@@ -12,7 +12,8 @@ import os
 import sys
 from typing import List, Optional
 
-from . import memory, ops, profiles
+from . import memory, ops, profiles, size
+from .model import Policy
 from .sessions import chain_lock
 
 
@@ -94,6 +95,9 @@ def parser() -> argparse.ArgumentParser:
     mm = sub.add_parser("memory-merge", help="replace several lessons by one")
     mm.add_argument("ids", type=int, nargs="+")
     mm.add_argument("--text", required=True)
+    so = sub.add_parser("size-ok", help="accept an oversized plan PR as it is, so its review starts")
+    so.add_argument("pr_id")
+    so.add_argument("--note", default="")
     rd = sub.add_parser("retro-done", help="mark a merged plan PR's retrospective done")
     rd.add_argument("pr_id")
     rd.add_argument("--note", default="")
@@ -178,6 +182,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif cmd == "plan-put":
         plan = ops.plan_put(ctx, ops.read_text_arg(args.file), args.summary, basis=args.basis or "")
         print(f"plan v{plan.v} posted ({len(plan.prs)} PRs)")
+        policy = Policy(**{k: v for k, v in (ctx.cfg.get("policy") or {}).items() if k in Policy.__dataclass_fields__})
+        for note in size.notes(plan.prs, policy.pr_lines_min, policy.pr_lines_max):
+            print(f"size: {note}")
     elif cmd == "ack":
         ops.ack(ctx, args.comment_id, args.note)
     elif cmd == "child-new":
@@ -186,6 +193,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         ops.child_add(ctx, args.number)
     elif cmd == "attention":
         ops.attention(ctx, args.number, args.text)
+    elif cmd == "size-ok":
+        ops.size_ok(ctx, args.pr_id, args.note)
     elif cmd == "retro-done":
         ops.retro_done(ctx, args.pr_id, args.note)
     return 0

@@ -550,7 +550,7 @@ class SwitchKeepsRunningChains(unittest.TestCase):
             worktree=lambda r, b, base="main": (wt / b.replace("/", "--")).mkdir(parents=True, exist_ok=True)
             or wt / b.replace("/", "--"),
             fetch=lambda r: None, head=lambda p: "0" * 40, ahead=lambda p, b="origin/main": 0,
-            changed_files=lambda p, b="origin/main": [], unpushed=lambda p, b: False, foreign=lambda p, b: False,
+            changed_files=lambda p, b="origin/main": [], unpushed=lambda p, b: False, foreign=lambda p, b: False, code_lines=lambda *a, **k: 0,
             dirty=lambda p: False, spec_main=lambda r: "c" * 40, spec_tree=lambda r, s: self.tmp,
             remove_worktree=lambda r, b: None)
         self.ctx = ctx

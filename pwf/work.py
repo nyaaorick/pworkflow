@@ -26,6 +26,8 @@ import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import size
+
 PROJECT_GATE = "docs/review.py"
 GIT_TIMEOUT = 900            # seconds; a hung fetch must not block the loop forever
 SPEC_ROOT_FILES = ("AGENTS.md", "CLAUDE.md", "README.md")   # copied beside an in-repository Spec
@@ -112,6 +114,7 @@ class Work:
         self.qualify_owner = qualify_owner
         self.env = dict(env or {})
         self.partial = partial
+        self._sizes: Dict[Tuple[str, str, str], int] = {}
 
     # -- paths -----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -316,6 +319,28 @@ class Work:
         mine = self._git(["merge-base", base, "HEAD"], path)
         names = self._git(["diff", "--name-only", "-z", mine, "HEAD"], path)
         return [name for name in names.split("\0") if name]
+
+    def code_lines(self, path, base: str = "origin/main") -> int:
+        """The size of the branch (size.py): changed lines without tests, documentation, lock and generated files."""
+        mine, head = self._git(["merge-base", base, "HEAD"], path), self.head(path)
+        key = (str(path), mine, head)
+        if key not in self._sizes:
+            total, rust = 0, []
+            for name, n in size.numstat(self._git(["diff", "--numstat", "-z", "-M", mine, head], path)):
+                if size.counts(name) and name != PROJECT_GATE:      # pworkflow adds that file itself
+                    total += n
+                    if name.endswith(".rs"):
+                        rust.append(name)
+            if rust:
+                diff = self._git(["-c", "core.quotePath=false", "diff", "-U0", "-M", "--no-prefix", "--no-color",
+                                  "--no-ext-diff", mine, head], path)
+
+                def read(side: str, name: str) -> str:
+                    done = self._run(["show", f"{mine if side == 'old' else head}:{name}"], path)
+                    return done.stdout if done.returncode == 0 else ""
+                total -= size.rust_test_lines(diff, set(rust), read)
+            self._sizes[key] = total
+        return self._sizes[key]
 
     def project_review_source(self, checkout: Path, base: str) -> Optional[bytes]:
         entry = self._git(["ls-tree", base, "--", PROJECT_GATE], checkout)
