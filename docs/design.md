@@ -454,6 +454,13 @@ before gets it once); from then on the binding wins over the configuration, beca
 are commits of that repository. Where the configuration has moved since, the run log and `pwf doctor` say so. The
 memory Issue stays the profile's (`memory_repo`). Company refuses the Spec keys.
 
+**One place for every personal project (user 2026-12-03): `spec/`.** It is the default and needs no configuration.
+`work.spec_folder_snapshot` reads `spec/` once it holds `.md` files, else `docs/`, else the root files alone; the
+manager's first PR of a chain creates `spec/` and moves the files that hold rules there, alone. User documentation stays
+in `docs/`. `spec/REVIEW.md` holds the review rules; the checks on a report are pworkflow's (`personal_review.py`), and
+nothing is added to a project's branches any more (four PRs lost two repairs each to that); a project with checks of its
+own may keep `spec/review.py`. Lessons are an Issue of the chain's own repository.
+
 **A Spec kept in the repository (`spec_dir`, user 2026-11-29).** Most personal projects keep their Spec in their own
 `spec/`, beside the code. Then the Spec is (root repository, its branch, `spec/`) and its SHA is that repository's
 main when an Issue is claimed, so work claimed after a PR merged a change to `spec/` follows it, and work claimed

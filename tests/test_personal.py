@@ -249,11 +249,7 @@ class PersonalEndToEnd(unittest.TestCase):
         main_log = git("--git-dir", str(self.remotes / f"{REPO}.git"), "log", "--format=%s", "main")
         self.assertEqual(main_log.splitlines()[:3], ["实现 impl:P2", "实现 impl:P1", "seed"])   # one commit per PR
         bare = str(self.remotes / f"{REPO}.git")
-        self.assertEqual(git("--git-dir", bare, "show", "main:docs/review.py"),
-                         reviewflow.DEFAULT_GATE.read_text().strip())
-        first, second = (self.gh.pull(REPO, n) for n, _ in merges)
-        self.assertEqual(git("--git-dir", bare, "rev-parse", first["head"]["sha"] + ":docs/review.py"),
-                         git("--git-dir", bare, "rev-parse", second["head"]["sha"] + ":docs/review.py"))
+        self.assertNotIn("review.py", git("--git-dir", bare, "ls-tree", "-r", "--name-only", "main"))   # nothing added
         for prompt in (self.ctx.rundir / "sessions").glob("review_*.prompt"):
             text = prompt.read_text()
             self.assertIn("one or two highest-risk", text)
@@ -268,24 +264,23 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertNotIn(("push_open_pr", "P1"), actions)
         self.assertIsNone(self.head(REPO, "feat/one"))
         path = self.ctx.work.worktree_path(REPO, "feat/one")
-        self.assertFalse((path / "docs/review.py").exists())
+        self.assertFalse(list(path.rglob("review.py")))
 
     def test_custom_review_script_is_pinned_through_conclusion(self) -> None:
         src = self.tmp / "seed" / REPO
         remote = str(self.remotes / f"{REPO}.git")
-        gate = src / "docs/review.py"
-        gate.parent.mkdir()
+        gate = src / "spec/review.py"
         gate.write_text("from pathlib import Path\nimport sys\n"
                         "with Path(sys.argv[2]).with_name('calls').open('a') as log: print(sys.argv[1], file=log)\n"
                         "print('Inspect the startup callback.' if sys.argv[1] == 'prepare' else '{\"verdict\":\"PASS\"}')\n")
         (gate.parent / "README.md").write_text("Project review standards.")
-        git("add", "docs/README.md", cwd=src)
+        git("add", "spec/README.md", cwd=src)
         personal = self.cfg["profiles"]["personal"]
         del personal["spec_repo"]
-        personal.update(spec_dir="docs", memory_repo=SPEC)
+        personal.pop("memory_repo")
         self.start()
         def commit_gate(message):
-            git("add", "docs/review.py", cwd=src)
+            git("add", "spec/review.py", cwd=src)
             git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", message, cwd=src)
         commit_gate("original project gate")
         gate_base = git("rev-parse", "HEAD", cwd=src)
@@ -389,7 +384,12 @@ class PersonalEndToEnd(unittest.TestCase):
     def test_a_spec_kept_in_the_repository_is_read_at_each_claim_and_a_pr_never_rewrites_its_own(self) -> None:
         personal = self.cfg["profiles"]["personal"]
         del personal["spec_repo"]
-        personal.update(spec_dir="spec", memory_repo=SPEC)                     # every repository's own spec/
+        personal.pop("memory_repo")                                            # nothing configured: spec/, own Issues
+        src = self.tmp / "seed" / REPO
+        (src / "spec" / "REVIEW.md").write_text("Check every changed caller twice.\n")
+        git("add", "spec/REVIEW.md", cwd=src)
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "review rules", cwd=src)
+        git("push", "-q", str(self.remotes / f"{REPO}.git"), "main", cwd=src)
         self.start()
         (self.ctx.rundir / "edit-spec-once").write_text("")                    # P1 edits spec/rules.md
         seed = self.head(REPO, "main")
@@ -414,11 +414,15 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertIn("rule 2", (p2_copy / "spec" / "rules.md").read_text())       # P2 by the rules P1 merged
         for copy in (p1_copy, p2_copy):
             self.assertEqual(sorted(str(x.relative_to(copy)) for x in copy.rglob("*") if x.is_file()),
-                             ["README.md", "spec/rules.md"])                          # no code, no work files
+                             ["README.md", "spec/REVIEW.md", "spec/rules.md"])        # no code, no work files
         (prompt,) = self.ctx.rundir.rglob("review_P1-*.prompt")                 # session key review:P1
         text = prompt.read_text()
         self.assertIn(str(p1_copy), text)
         self.assertIn("never against the PR's own `spec/`", text)
+        self.assertIn("# This project's review rules (spec/REVIEW.md)\nCheck every changed caller twice.", text)
+        self.assertIn("each a non-blocking follow-up", text)                    # a project's rules keep the follow-ups
+        memory = [it for it in r["items"].values() if "pwf/memory" in [x["name"] for x in it.get("labels", [])]]
+        self.assertEqual((len(memory), self.ctx.cfg["memory_repo"]), (1, REPO))  # lessons: an Issue of this repository
         binding = json.loads((self.ctx.rundir / "profile.json").read_text())
         self.assertEqual((binding["spec_repo"], binding["spec_dir"]), (REPO, "spec"))
         self.assertIn("rule 2", git("--git-dir", str(self.remotes / f"{REPO}.git"), "show", "main:spec/rules.md"))

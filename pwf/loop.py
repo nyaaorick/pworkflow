@@ -544,7 +544,7 @@ class Loop:
                         raise reviewflow.ReviewInvalid("project gate base is outside the committed PR base history")
                 output = json.loads(self.project_gate("conclude", p, base, req, rep))
                 if not isinstance(output, dict) or output.get("verdict") != result["verdict"]:
-                    raise reviewflow.ReviewInvalid("docs/review.py did not confirm the submitted verdict")
+                    raise reviewflow.ReviewInvalid("the review script did not confirm the submitted verdict")
                 conclusion = reviewflow.local_markdown(request, result)
                 verdict = "CONDITIONAL" if result["verdict"] == "PASS" and conditions else result["verdict"]
             else:
@@ -792,15 +792,6 @@ class Loop:
             self.ctx.forge.comment(p.repo, pr.number, f"{markers.fmt('repair', pr=p.id, kind=kind, sha=pr.head_sha, attempt=p.attempt)}\n"
                                    f"pworkflow started a repair for {REPAIR_REASONS[kind]}.\n")
 
-    def seed_project_gate(self, p: PlanPR, checkout: Path, base: str) -> bool:
-        """A collision goes through the existing worker question path without modifying author files."""
-        try:
-            return self.ctx.work.seed_project_review(p.repo, checkout, base, reviewflow.DEFAULT_GATE.read_bytes(),
-                                                     self.prdir(p.id) / "seed-review-head")
-        except ValueError as exc:
-            (self.prdir(p.id) / "question.md").write_text(str(exc), encoding="utf-8")
-            raise
-
     def project_gate(self, command: str, p: PlanPR, base_sha: str, req: Path, *args: Path) -> str:
         checkout = self.ctx.work.worktree_path(p.repo, p.branch)
         source = self.ctx.work.project_review_source(checkout, base_sha)
@@ -811,8 +802,6 @@ class Loop:
 
     def push_open(self, snap: Snapshot, p: PlanPR, pr: Optional[PullRequest]) -> None:
         path = self.ctx.work.worktree(p.repo, p.branch, self.default_branch(p.repo))
-        if self.local_review and pr is None:
-            self.seed_project_gate(p, path, f"origin/{self.default_branch(p.repo)}")
         self.ctx.work.push(path, p.branch)
         if pr is not None:
             return
@@ -846,9 +835,6 @@ class Loop:
         ctx = self.worker_ctx(snap, p)
         if self.policy.local_ci and not self.checkout_candidate(Path(ctx["worktree"]), pr):
             return
-        if (self.local_review and self.ctx.work.changed_files(Path(ctx["worktree"]), pr.base_sha) and
-                self.seed_project_gate(p, Path(ctx["worktree"]), pr.base_sha)):
-            return  # adopted PR: normal push and snapshot refresh before reviewing the new head
         d = self.review_dir(p.id, pr.head_sha, p.attempt)
         (d / "conditions.json").unlink(missing_ok=True)
         (d / "action.json").unlink(missing_ok=True)
@@ -860,7 +846,7 @@ class Loop:
         ctx.update(versions=versions, head_sha=pr.head_sha, base_sha=pr.base_sha)
         if self.local_review:
             request = reviewflow.local_request(refs, self.cfg["spec_repo"], ctx["spec_sha"], acceptance, pr.number,
-                                               pr.base_sha, pr.head_sha, spec_dir=self.cfg.get("spec_dir") or "")
+                                               pr.base_sha, pr.head_sha, spec_dir=ctx.get("spec_dir") or "")
             previous = self.repair_review_context(p, pr, ctx["spec_sha"], Path(ctx["worktree"]))
             if previous:
                 old = previous["previous_head"]
@@ -872,6 +858,7 @@ class Loop:
                                              conclusion, spec=ctx["spec_sha"], reviewed=old)
                     return
                 request["REPAIR"] = previous
+            rules = reviewflow.review_rules(ctx["spec_tree"], ctx.get("spec_dir") or "")
             (d / "gate-base").write_text(pr.base_sha, encoding="ascii")
             request["QUESTION_FILE"] = str(d / "question.md")
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
@@ -881,7 +868,7 @@ class Loop:
                 (self.prdir(p.id) / "question.md").write_text(f"Project review gate needs attention: {exc}")
                 return
             prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
-                                            review_guide=review_guide,
+                                            review_guide="" if rules else review_guide, review_rules=rules,
                                             project_instructions=instructions,
                                             action_path=str(d / "action.json"))
         else:
@@ -1022,7 +1009,7 @@ class Loop:
         """The Spec at `sha`: a worktree of the Spec repository, or (personal `spec_dir`) a copy of that directory."""
         if sha not in self.spec_trees:
             folder = self.cfg.get("spec_dir") or ""
-            self.spec_trees[sha] = Path(self.ctx.work.spec_snapshot(self.cfg["spec_repo"], sha, folder) if folder
+            self.spec_trees[sha] = Path(self.ctx.work.spec_folder_snapshot(self.cfg["spec_repo"], sha, folder) if folder
                                         else self.ctx.work.spec_tree(self.cfg["spec_repo"], sha))
         return self.spec_trees[sha]
 
@@ -1045,6 +1032,8 @@ class Loop:
         if self.ctx.platform != "github":
             return {"platform": "gitea", "language": self.language}
         folder = self.cfg.get("spec_dir") or ""
+        if folder and str(spec_tree) not in ("", "."):
+            folder = reviewflow.spec_folder(spec_tree, folder)
         try:
             guidance = ([] if str(spec_tree) in ("", ".") else reviewflow.dir_guidance(spec_tree, folder) if folder
                         else reviewflow.local_guidance(spec_tree))
