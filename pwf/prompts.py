@@ -245,7 +245,21 @@ def repair(ctx: Dict[str, Any], kind: str, details: str) -> str:
 
 # --------------------------------------------------------------------------------------------------- reviewer
 
-def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, conditions_path: str) -> str:
+def _next_step(n: int, action_path: str) -> str:
+    """The reviewer's file that says what a failed review needs: without it every FAIL costs a repair."""
+    return (f"{n}. Only when the review fails, write {action_path}: `{{\"action\": ..., \"reason\": ...}}`, the reason one or "
+            "two sentences.\n"
+            "   - `fix`: the blockers can be corrected within the current approach.\n"
+            "   - `redesign`: the approach itself cannot meet the acceptance or breaks the Spec, or each correction "
+            "would leave more cases of the same kind. Say what the next approach must do differently.\n"
+            "   - `environment`: the review or a required check could not run for a reason outside the change. Name "
+            "what is missing.\n"
+            "Report every case of one cause together, with how you looked for them; do not leave some for a later "
+            "review.\n")
+
+
+def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, conditions_path: str,
+             action_path: str = "") -> str:
     """Independent review of one PR head. `instructions` is the text `review.py prepare` printed."""
     _need(ctx, _REVIEWER_KEYS)
     wt, base_sha, head_sha, pr = ctx["worktree"], ctx["base_sha"], ctx["head_sha"], ctx["pr"]
@@ -280,7 +294,7 @@ def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, condition
            "non-blocking follow-up worth its own Issue: `title` at most 100 characters, `body` the reason and the "
            "observable outcome, both in the chain's language. Give conditions only when the acceptance is met and "
            "blockers are empty; otherwise write `[]`.\n"
-           "Then exit.")
+           + (_next_step(3, action_path) if action_path else "") + "Then exit.")
     return _join(head, what, _lessons(ctx), request, how, out)
 
 
@@ -308,7 +322,7 @@ def _share(ctx: Dict[str, Any], *, focused: bool = False) -> str:
 
 
 def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: str, conditions_path: str,
-                   *, review_guide: str = "", project_instructions: str = "") -> str:
+                   *, review_guide: str = "", project_instructions: str = "", action_path: str = "") -> str:
     """Independently review one PR against its pinned Spec."""
     _need(ctx, _REVIEWER_KEYS)
     wt, base_sha, head_sha, pr = ctx["worktree"], ctx["base_sha"], ctx["head_sha"], ctx["pr"]
@@ -374,7 +388,7 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
            f"   - `summary`: {summary}: what the change does and why it meets or misses the acceptance.\n"
            "   - `blockers`: concrete blockers, each one string; `[]` for a PASS, at least one for a FAIL.\n"
            "   - `evidence`: at least one item: what you inspected and ran, with exact references.\n"
-           f"2. Write {conditions_path}: {conditions}Then exit.")
+           f"2. Write {conditions_path}: {conditions}" + (_next_step(3, action_path) if action_path else "") + "Then exit.")
     guidance = f"# Local review guide\n{review_guide}" if review_guide else ""
     if project_instructions:
         guidance = _join(guidance, "# Project review instructions\n" + project_instructions)
@@ -400,9 +414,13 @@ _EVENTS = (
     ("insertion:<comment id>", "the user's instruction in that comment (a `/pwf` comment; read it through snapshot "
                                "or api). Apply it, then run ack <id>. It wins over the plan. If two insertions "
                                "contradict each other, the newer one wins; say so in the ack note."),
-    ("triage:<id>", "plan PR <id> exceeded its repair or review limits at its current attempt. Decide: re-plan it, "
-                    "bump its `attempt` (a fresh start with fresh counts; put what went wrong into `notes` first), "
-                    "re-cut it into smaller PRs or Issues, or remove it from the plan with the reason on its Issue."),
+    ("triage:<id>", "plan PR <id> exceeded its repair or review limits at its current attempt, or its failed review "
+                    "asks for `redesign` or is blocked by the `environment` (the marker and Next step in the review "
+                    "comment say which). Decide: re-plan it, "
+                    "bump its `attempt` (put what went wrong and the new approach into `notes` first; failed reviews keep "
+                    "counting, and an unchanged commit goes straight to repair unless its Issue changed), "
+                    "re-cut it into smaller PRs or Issues, or remove it from the plan with the reason on its Issue. An open PR "
+                    "stays open."),
     ("question:<id>", "the implementer of plan PR <id> asked a question (its text is in the snapshot). A question "
                       "about the path or the goal: decide it yourself, take your most recommended option, and write the "
                       "decision and its reason into that PR's `notes` and its Issue."),

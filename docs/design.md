@@ -176,6 +176,15 @@ through the normal flow. The user is notified, not asked.
   in the chain's language, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
   review never opens it twice. Those new Issues wake the manager, which re-plans and adds PRs. **Fail**: acceptance
   `unmet` or a blocker; the PR goes back for repair.
+- A failed review names its next step (user 2026-12-02): `fix` starts a repair; `redesign` and `environment` wake the
+  manager without one. The reviewer writes it to `action.json` beside the report, so report schemas stay as they are;
+  a missing or malformed file means `fix`. A second `environment` stop goes to the user.
+- Failure budget (`budget.py`): at most `policy.max_failed_reviews` (4; 0 = off) failed heads per PR, counted across
+  attempts and across the PRs it `replaces`. `plan-put` stamps the inherited count (`carried`) from the forge and
+  refuses to drop a PR with failed reviews that no `replaces` or `retired` names. When it is used up the Issue gets
+  `pwf/attention` and the PR stays open; only a person adds to it (`pwf grant`).
+- A commit that failed is not reviewed again at a new attempt: it goes straight to repair, unless its Issue's text or
+  split changed (`scope` in the review marker) or the environment stopped that review.
 - Each PR is reviewed once; later heads keep the decision once the required CI passes (Spec v2.18i). Findings found
   after the decision become new Issues. A change to the Issue's scope needs a new review.
 - Merge: CI green on the head and a passing decision → `gitea.py bot-review <o/r> <n> --sha <head> --merge`

@@ -18,7 +18,9 @@ Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` w
 
 | Cause found | Response |
 |---|---|
-| The brief lacked a fact, or the worker took a wrong path | Bump `attempt` (counts reset) with a new `notes` brief: the failing command and first error line, the cause you found, what to do instead, what to leave alone, the check that must pass before committing. About ten lines, no code dumps. |
+| The review says `redesign`: the approach itself fails, or every round finds new cases of one kind | Choose a different approach before any more code: name the cause, the approach that replaces it, what it reuses, what was rejected and why. Prefer removing machinery or an existing parser, library or API over more rules. Same PR: bump `attempt` with that brief. New PR: name the old id in its `replaces`. |
+| The review says `environment` | Nothing in the code to fix. Restore what is missing and bump `attempt` for a new review, or attention when it needs a person. |
+| The brief lacked a fact, or the worker took a wrong path | Bump `attempt` with a new `notes` brief: the failing command and first error line, the cause you found, what to do instead, what to leave alone, the check that must pass before committing. About ten lines, no code dumps. |
 | The Issue is vague or wrong, or the review blocks outside the acceptance | Fix the Issue first (clarify or narrow it, with a comment saying what and why): the reviewer reads the Issue, never `notes`. Then bump `attempt`, so the changed scope is reviewed anew. |
 | The PR is too big or mixes concerns | Re-cut. Drop it and plan smaller PRs with new ids and branches (the old branch stays as reference; name in `notes` what is worth reusing), splitting Issues where needed. |
 | It overlaps our own PRs, or an outside change voided the approach | Change the order (`after`, a shared `group`, corrected `files`). For a semantic conflict drop the PR and re-plan it from today's main with the new design in `notes`. |
@@ -26,6 +28,8 @@ Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` w
 | The goal itself is in doubt (contradicts the root, needs a contract or cross-repository change, a Spec tag) | Take your most recommended option that this chain can carry out; write the decision, the reason and the rejected options on the Issue. Only credentials or a person's action are attention. Plan everything else. |
 | Obsolete, duplicate, or already satisfied on main | Drop: remove it from the plan, leave its PR open (below), close or re-home its Issues. |
 | The PR already failed after one bump, for the same reason | Do not bump again: the cut is wrong. Re-sequence it (re-cut or reorder), or drop it from the plan with the reason on its Issue. |
+
+Failed reviews count across attempts and across the PRs a PR `replaces`, also under a new Issue; when they are used up, pworkflow stops the PR for the user. Nothing you write resets the count, so spend the next attempt on a changed approach, not on the same one again. After a bump, an unchanged commit goes straight to repair; it is reviewed again only when the Issue's text or its split changed, so a wrong review is answered by clarifying the Issue. `plan-put` refuses to drop a PR with failed reviews until some PR names it in `replaces`, or the top-level `retired` list does.
 
 Never close a PR; only a person does. Prefer to continue on the same PR and branch. When you drop one that is open, comment on it: why it is dropped, which plan PR or Issue replaces it, what on the branch is worth keeping, and that closing it is the user's decision. Name every PR left open this way in the plan-put summary.
 

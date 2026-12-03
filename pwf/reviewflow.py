@@ -15,9 +15,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Union
+from typing import Any, Dict, List, Sequence, Tuple, Union
 
-from . import personal_review
+from . import budget, personal_review
 
 DEFAULT_GATE = Path(personal_review.__file__)
 SCRIPT = "skills/review/scripts/review.py"
@@ -128,6 +128,19 @@ def load_conditions(path: Any) -> List[Dict[str, str]]:
             raise ReviewInvalid(f"{where}: body must be a non-empty string")
         out.append({"title": title, "body": body})
     return out
+
+
+def load_action(path: Any) -> Tuple[str, str]:
+    """A failed review's next step and why, from the reviewer's action file: ("fix", "") when it is absent or unusable,
+    so a malformed file costs a repair and never a whole review."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "fix", ""
+    if not isinstance(value, dict) or value.get("action") not in budget.ACTIONS:
+        return "fix", ""
+    reason = value.get("reason")
+    return value["action"], " ".join(reason.split())[:600] if isinstance(reason, str) else ""
 
 
 def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
