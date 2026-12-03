@@ -37,6 +37,9 @@ EXIT_STOPPED = -15
 _MARKER = "pwf-session"                      # $0 of the wrapper shell; lets us recognise our own processes
 _SCRIPT = '{cmd} < "$1" > "$2" 2>&1; echo $? > "$3"'
 _PROMPT_ARG = '"$(cat "$1")"'                 # the `{prompt}` template token: the prompt file's text
+MAX_PROMPT_ARG = 120_000                     # bytes; Linux refuses one argument over 128 KiB ("Argument list too long", exit 126)
+_PROMPT_FILE = ("Your complete task is in the file {path} . It is too long for the command line. Read the whole file first, "
+                "from the first to the last line, in parts if needed. Then follow it exactly as if it were written here.")
 _PLACEHOLDER = re.compile(r"\{(?:model|effort)\}")
 _RESET_AT = re.compile(r"try again at ([A-Z][a-z]{2})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2}) ?([AP]M)")
 _RESETS = re.compile(r"(?i)resets? (?:at )?(\d{1,2})(?::(\d{2}))? ?([ap]m)")
@@ -306,7 +309,9 @@ class Sessions:
         prompt_file.write_text(prompt, encoding="utf-8")
         with contextlib.suppress(FileNotFoundError):
             exit_file.unlink()                                   # a leftover would end the new session at once
-        cmd = " ".join(_PROMPT_ARG if token == "{prompt}" else shlex.quote(token) for token in argv)
+        long = len(prompt.encode("utf-8")) > MAX_PROMPT_ARG
+        arg = shlex.quote(_PROMPT_FILE.format(path=prompt_file.resolve())) if long else _PROMPT_ARG
+        cmd = " ".join(arg if token == "{prompt}" else shlex.quote(token) for token in argv)
         proc = subprocess.Popen(
             ["/bin/sh", "-c", _SCRIPT.format(cmd=cmd), _MARKER,
              str(prompt_file), str(log_file), str(exit_file)],
