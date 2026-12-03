@@ -16,7 +16,7 @@ Read it from the snapshot and api for plan PR `<id>`; never work from recollecti
 - Conflicts: with our own PRs (the `files` or `group` prediction was wrong) or with outside changes.
 - Conditions the reviewer opened as Issues. Each is something the worker or the plan missed.
 - Worker sessions that failed or stalled (logs in `sessions/` beside the snapshot file).
-- Plan against reality: predicted `files` against the real diff, an `after` that was missing or needless, a `notes` brief that lacked a fact.
+- Plan against reality: `estimated` against `actual` lines (`sizes` in the snapshot), predicted `files` against the real diff, an `after` that was missing or needless, a `notes` brief that lacked a fact.
 
 A PR that merged in one pass with no repairs and no conditions teaches nothing new: go to step 5.
 
@@ -53,5 +53,5 @@ Curate when memory has grown past about 20 lessons or two lessons overlap. With 
 
 ## 6. Re-plan and close
 
-- Did the merge change the plan? Check the `files` and `group` of PRs not yet started against what the merge really touched, add a PR for each Issue that step 3 opened, and fix a wrong cut or `after` as pwf-plan describes. Leave PRs in flight alone.
+- Did the merge change the plan? Check the `files` and `group` of PRs not yet started against what the merge really touched, place each Issue that step 3 opened (not urgent: in its module's held PR), and fix a wrong cut or `after` as pwf-plan describes. Leave PRs in flight alone.
 - Then run, in this order: lessons, Issues, plan-put (every time: the merge closed Issues, so the basis moved), and retro-done with a one-line note in the chain's language of the rounds and the lessons written.

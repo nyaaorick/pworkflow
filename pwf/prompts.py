@@ -421,6 +421,9 @@ _EVENTS = (
                     "counting, and an unchanged commit goes straight to repair unless its Issue changed), "
                     "re-cut it into smaller PRs or Issues, or remove it from the plan with the reason on its Issue. An open PR "
                     "stays open."),
+    ("oversize:<id>", "plan PR <id> is far larger than planned and has not been reviewed yet (`sizes` in the snapshot has "
+                      "its estimated and real lines). Judge once: keep it together with size-ok when it is one outcome or "
+                      "splitting it would mean redoing finished work, otherwise re-plan it into PRs that `replaces` it."),
     ("question:<id>", "the implementer of plan PR <id> asked a question (its text is in the snapshot). A question "
                       "about the path or the goal: decide it yourself, take your most recommended option, and write the "
                       "decision and its reason into that PR's `notes` and its Issue."),
@@ -430,7 +433,14 @@ _EVENTS = (
 )
 
 _PLAN_RULES = (
-    "Small PRs. Shared foundations first; independent areas in parallel.",
+    "Shared foundations first; independent areas in parallel.",
+    "Size: aim for {low} to {high} changed lines per PR (added plus deleted, without tests, documentation, lock and "
+    "generated files) and give the estimate in `lines`. Every PR costs full CI runs, so combine small Issues of one "
+    "module up to that size. Never pad: unrelated changes stay apart, and an urgent fix goes alone. Split what you "
+    "expect to exceed {high} before it starts, by outcomes that can be verified alone.",
+    "`hold`: true while a PR collects review follow-ups of one module. It starts once nothing else is moving; set it to "
+    "false when the module is complete or about {low} lines are collected. Urgent follow-ups (security, data loss, a "
+    "red main, a blocker of other work) are never held.",
     "`group`: PRs that touch the same area share a group and never run at the same time.",
     "`files`: predicted files or directories per PR (prefix match), used until the branch exists.",
     "`after`: real dependencies only. A PR starts once every PR in its `after` has merged; no stacking.",
@@ -452,6 +462,7 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
     if not events:
         raise ValueError("a manager session needs at least one event")
     pwf, skills = str(ctx["pwf"]).strip(), str(ctx["skills_dir"]).rstrip("/")
+    low, high = (ctx.get("pr_lines") or (800, 1200))[:2]
     head = (f"You are the manager of the chain {ctx['chain']}: its tech lead and the only scheduler. pworkflow wakes "
             "you on events and runs you unattended; nobody answers questions. Never implement code yourself. "
             "Plan, re-cut, decide and write your decisions to Gitea through the commands below, then exit. "
@@ -470,7 +481,7 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
                  "name it in the plan-put summary. Only a person closes a PR.")
     head, kinds, authority = _on_github(ctx, head), _on_github(ctx, kinds), _on_github(ctx, authority)
     plan = ("# The plan\nOne JSON object, published with plan-put:\n<plan-schema>\n"
-            f"{str(ctx['plan_schema']).strip()}\n</plan-schema>\n" + "\n".join(f"- {r}" for r in _PLAN_RULES))
+            f"{str(ctx['plan_schema']).strip()}\n</plan-schema>\n" + "\n".join(f"- {r}" for r in _PLAN_RULES).format(low=low, high=high))
     commands = (f"# Commands\nRun each as `{pwf} <command>`; the environment already carries PWF_CHAIN and "
                 "PWF_CONFIG. Never call Gitea any other way.\n"
                 f"- `{pwf} snapshot`: print the chain as JSON (a copy from when you were woken is {ctx['snapshot_path']}); "
@@ -493,6 +504,7 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
                 "ask the user to choose: decide, take your most recommended option and record why.\n"
                 f"- `{pwf} memory-add --text T`: append one lesson.\n"
                 f"- `{pwf} memory-merge ID [ID...] --text T`: replace those lessons by one merged lesson.\n"
+                f"- `{pwf} size-ok PRID [--note T]`: accept an oversized PR as it is, so its review starts.\n"
                 f"- `{pwf} retro-done PRID [--note T]`: mark the retrospective of that plan PR done.")
     commands = _on_github(ctx, commands)
     read = ("# Read before deciding\n"

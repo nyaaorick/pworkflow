@@ -26,12 +26,15 @@ HOME = Path(__file__).resolve().parent.parent
 PLAN_SCHEMA = """{"v": 1, "parallel": 3, "prs": [
   {"id": "P1", "repo": "Owner/Repo", "issues": [1124], "branch": "feat/short-kebab-name",
    "title": "PR title", "after": [], "group": "", "files": ["src/area/"], "cli": "", "model": "",
-   "attempt": 1, "notes": "implementation brief for the worker"}]}
+   "attempt": 1, "lines": 900, "notes": "implementation brief for the worker"}]}
 - id: P1, P2 … stable across re-plans; keep ids of PRs already started or merged.
 - issues: chain Issue numbers this PR delivers (one PR may deliver several; an Issue may span several PRs).
 - after: ids that must MERGE before this PR starts (no stacking). group: one in-flight PR per group.
 - files: predicted paths or directory prefixes; used to keep overlapping PRs apart.
 - attempt: bump it to restart a PR after a triage (resets its per-attempt repair limits; failed reviews keep counting).
+- lines: your estimate of changed lines (added plus deleted) without tests, documentation, lock and generated files.
+- hold: true for a PR that still collects Issues (review follow-ups): it starts once nothing else is moving, or when you
+  set it to false.
 - replaces: ids of earlier PRs whose work this one takes over, also under a new Issue; their failed reviews count here.
 - retired (top level, beside prs): ids of PRs with failed reviews that you drop and nothing takes over.
 - main_fix: true only for a PR that repairs a red main (forward fix or revert); it may merge while main is red.
@@ -351,6 +354,17 @@ def _stamp_carried(ctx: Ctx, plan: Plan, current: Optional[Plan], root_comments:
             raise SystemExit(f"plan rejected:\n  {pid} has {spent(pid)} failed review(s) and left the plan. Name it in "
                              "`replaces` of the PR that takes over its work, or in the top-level `retired` list when "
                              "nothing does.")
+
+
+def size_ok(ctx: Ctx, pr_id: str, note: str = "") -> None:
+    """The manager accepts an oversized PR as it is, so its review starts."""
+    plan = chain.latest_plan([chain.comment_from(c) for c in ctx.forge.comments(ctx.repo, ctx.root)], ctx.operator)
+    entry = plan.get(pr_id) if plan else None
+    pr = ctx.forge.pr_by_branch(entry.repo, ctx.forge.default_branch(entry.repo), entry.branch) if entry else None
+    if not pr:
+        raise SystemExit(f"no PR for plan id {pr_id}")
+    ctx.forge.comment(entry.repo, int(pr["number"]), f"{markers.fmt('sized', pr=pr_id)}\n"
+                                                     f"Reviewed as one PR: {markers.inert(note).strip() or 'it stays together.'}\n")
 
 
 def grant(ctx: Ctx, pr_id: str, n: int) -> None:

@@ -304,7 +304,7 @@ class ManagerTest(Base):
                        "bump", "attempt", "re-cut", "remove", "forward-fix", "revert", "two failed")
 
     def test_plan_rules(self):
-        self.assertAll(self.text, "Small PRs", "Shared foundations first", "in parallel", "group", "files", "after",
+        self.assertAll(self.text, "800 to 1200 changed lines", "without tests", "`hold`", "oversize:<id>", "size-ok", "Shared foundations first", "in parallel", "group", "files", "after",
                        "no stacking", "parallel", "worker sessions")
 
     def test_authority_and_english_comments(self):

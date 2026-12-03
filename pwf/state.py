@@ -26,6 +26,8 @@ class _Ctx:
         self.cands: List[Tuple[int, Action]] = []       # (0 repair | 1 review, action)
         self.starts: List[Tuple[PlanPR, List[int]]] = []  # start candidates and the Issues they must claim first
         self.triage: List[PlanPR] = []                  # plan PRs over their limits
+        self.oversize: List[PlanPR] = []                # far larger than planned, to be judged before the first review
+        self.held: List[Tuple[PlanPR, List[int]]] = []  # start candidates that wait for the rest of the plan
         repo = snap.root.repo
         self.chain_refs = {f"{repo}#{n}".lower() for n in snap.children}
         self.skipped = [f"{repo}#{n}" for n, i in snap.children.items() if i.has("pwf/skip")]   # blockers met
@@ -157,6 +159,7 @@ def _manager(c: _Ctx) -> List[Action]:
             ev.append(f"retro:{p.id}")
     ev += [f"insertion:{cid}" for cid in _insertions(c)]
     ev += [f"triage:{p.id}" for p in c.triage]
+    ev += [f"oversize:{p.id}" for p in c.oversize]
     ev += [f"question:{pid}" for pid in c.local.questions]
     fixing = any(q.main_fix and not c.done(q) for q in c.plan.prs) if c.plan else False
     if c.snap.main_red_after_ours and c.policy.require_ci and not fixing:   # quiet while a fix is in flight
@@ -230,7 +233,7 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
             if c.over_budget(p, []):
                 _stop_over_budget(c, p, None, [])
             elif _claims_ready(c, p, claim):
-                c.starts.append((p, claim))
+                (c.held if p.hold else c.starts).append((p, claim))
     else:
         claim = c.to_claim(p) if c.policy.local_ci else []
         if claim:
@@ -270,6 +273,11 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         return
     head, a, limit, pol = pr.head_sha, p.attempt, c.policy.max_repairs, c.policy
     every = budget.reviews(pr.comments, c.snap.operator, p.id)
+    if (0 < pol.pr_lines_oversize < c.local.lines.get(p.id, 0) and not every and not p.main_fix
+            and not c.marks(pr, "sized", pr=p.id)
+            and c.local.manager_failures.get(f"oversize:{p.id}", 0) < pol.max_manager_failures):
+        c.oversize.append(p)                # an unanswered question never blocks it: after two tries it is reviewed
+        return
     valid, spec = every, intake.pr_spec(c.snap, p) if pol.local_ci else ""
     if spec:
         valid = [f for f in every if f.get("spec", spec) == spec]
@@ -381,6 +389,23 @@ def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
 
 # ---- slots ----------------------------------------------------------------------------------------------------
 
+def _released(c: _Ctx) -> List[Tuple[PlanPR, List[int]]]:
+    """Held PRs that start now: the ones other work waits for, or all of them when nothing else is moving."""
+    if not c.held:
+        return []
+    starting = {p.id for p, _ in c.starts}
+
+    def moving(q: PlanPR) -> bool:
+        pr = c.snap.prs.get(q.id)
+        waits = any(i is not None and not c.finished(i) and i.has("pwf/attention") for i in c.issues(q))
+        return q.id in starting or c.busy(q.id) or (not waits and c.in_flight(q) and (pr is None or pr.state == "open"))
+
+    needed = {d for q in c.plan.prs if not q.hold and not c.done(q) for d in q.after}
+    if any(moving(q) for q in c.plan.prs if not q.hold and not c.done(q)):
+        return [(p, claim) for p, claim in c.held if p.id in needed]
+    return c.held
+
+
 def _slots(c: _Ctx) -> List[Action]:
     if c.plan is None:
         return []
@@ -388,7 +413,7 @@ def _slots(c: _Ctx) -> List[Action]:
     out = [a for _, a in sorted(c.cands, key=lambda t: t[0])][:max(slots, 0)]
     slots -= len(out)
     flying = [q for q in c.plan.prs if not c.done(q) and c.in_flight(q)]
-    for p, claim in c.starts:
+    for p, claim in c.starts + _released(c):
         if slots <= 0:
             break
         if p.branch in c.local.peer_branches or _overlap(c.files(p), c.local.peer_files):
