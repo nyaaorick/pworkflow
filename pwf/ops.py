@@ -133,6 +133,15 @@ def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:
     ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('ack', id=comment_id)}\n{note or '已处理。'}\n")
 
 
+def manager_attention(ctx: Ctx, n: int, text: str) -> None:
+    """The manager's command. A root with `<!-- pwf:attention mode=off -->` refuses it; the loop's own stop does not."""
+    if markers.no_attention(str(ctx.forge.issue(ctx.repo, ctx.root).get("body") or "")):
+        raise SystemExit("attention is off for this chain: decide, record why on the Issue and go on. If a person is "
+                         "needed, write what is missing on the Issue, keep it open, put its plan PR on hold and "
+                         "finish everything else.")
+    attention(ctx, n, text)
+
+
 def attention(ctx: Ctx, n: int, text: str, notifier: Optional[Notifier] = None) -> None:
     issue = ctx.forge.issue(ctx.repo, n)
     if "pwf/attention" not in label_names(issue):

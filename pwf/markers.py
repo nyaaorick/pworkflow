@@ -106,3 +106,19 @@ def plan_from_comment(body: str) -> Optional[Plan]:
         return Plan.from_json(block.group(1))
     except ValueError:
         return None
+
+
+def root_flag(body: str, kind: str, field: str) -> str:
+    """One field of the first `<!-- pwf:KIND field=value -->` in a root Issue body, or "" without one."""
+    for m in _MARK.finditer(body or ""):
+        if m.group(1) == kind:
+            for pair in m.group(2).split():
+                key, _, value = pair.partition("=")
+                if key == field:
+                    return value
+    return ""
+
+
+def no_attention(body: str) -> bool:
+    """`<!-- pwf:attention mode=off -->` on the root: the manager may not hand a decision to the user."""
+    return root_flag(body, "attention", "mode") == "off"

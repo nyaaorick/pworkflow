@@ -18,6 +18,22 @@ _MANAGER_KEYS = ("chain", "snapshot_path", "pwf", "skills_dir", "spec_tree", "pl
 
 _ZH = ("Write everything a person will read on Gitea in Simplified Chinese ({what}). Keep identifiers, commands, "
        "paths, SHAs, quoted logs and Gitea keywords such as `Closes #n` in their original form.")
+_EN_ZH = ("Write everything a person will read on Gitea in English first, then a complete Chinese translation "
+          "({what}). In Markdown the translation goes under `## 中文翻译`; a title, a JSON string or another one-line "
+          "field holds both as `English ／ 中文`. Where a field has a length limit that both would exceed, write English "
+          "only. This replaces every instruction below or in linked guidance that asks for Simplified Chinese only. "
+          "Keep identifiers, commands, paths, SHAs, quoted logs and Gitea keywords such as `Closes #n` in their "
+          "original form.")
+BILINGUAL = "en+zh"
+_NO_ATTENTION = ("The user left every decision in this chain to you: `attention` is refused here. Decide, record why on "
+                 "the Issue and go on. If a step needs credentials, an account, hardware or a person, write on the Issue "
+                 "exactly what is missing, keep it open, put its plan PR on `hold: true` and finish everything that does "
+                 "not depend on it. Never close or skip it as done.")
+
+
+def _language(ctx: Dict[str, Any], what: str) -> str:
+    """The chain's language rule (the root marker `<!-- pwf:language lang=en+zh -->`); Simplified Chinese without one."""
+    return (_EN_ZH if ctx.get("language") == BILINGUAL else _ZH).format(what=what)
 
 
 def _need(ctx: Dict[str, Any], keys: Sequence[str]) -> None:
@@ -79,7 +95,7 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
     root = f" ({ctx['root_title']})" if ctx.get("root_title") else ""
     head = (f"{role_line} Plan PR {pr['id']} of the chain {ctx['chain']}{root}. "
             "pworkflow runs you unattended: nobody answers questions while you work. "
-            + _ZH.format(what="pr.md, question.md, comments, anything else"))
+            + _language(ctx, "pr.md, question.md, comments, anything else"))
     where = (f"# This pull request\nPlan PR {pr['id']}: {pr.get('title', '')}  (repository {pr.get('repo', '')})\n"
              f"Branch `{branch}` in the worktree {wt}; base `origin/{base}`. Run directory: {ctx['rundir']}\n"
              f"Predicted files (a guide, not a fence): {files}\n"
@@ -180,7 +196,7 @@ def reviewer(ctx: Dict[str, Any], instructions: str, report_path: str, condition
     wt, base_sha, head_sha, pr = ctx["worktree"], ctx["base_sha"], ctx["head_sha"], ctx["pr"]
     head = ("You are an independent reviewer, not the implementer: you did not implement this change and you do not "
             f"repair it. This is plan PR {pr['id']} of the chain {ctx['chain']}. pworkflow runs you unattended. "
-            + _ZH.format(what="the blockers, the evidence and the conditions"))
+            + _language(ctx, "the blockers, the evidence and the conditions"))
     what = (f"# What you review\nIssues:\n{_issues(ctx, False)}\n"
             f"Worktree: {wt} (the implementer's checkout, read-only for you). Base `{base_sha}`, head `{head_sha}`.\n"
             f"Reviewed versions, in this order, exactly as the report must carry them:\n"
@@ -263,7 +279,8 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
     head = (f"You are the manager of the chain {ctx['chain']}: its tech lead and the only scheduler. pworkflow wakes "
             "you on events and runs you unattended; nobody answers questions. Never implement code yourself. "
             "Plan, re-cut, decide and write your decisions to Gitea through the commands below, then exit. "
-            + _ZH.format(what="Issue titles and bodies, comments, the plan summary, lessons, attention text"))
+            + _language(ctx, "Issue titles and bodies, comments, the plan summary, lessons, attention text")
+            + (" " + _NO_ATTENTION if ctx.get("no_attention") else ""))
     woken = "# This session's events (handle all of them)\n" + "\n".join(f"- {e}" for e in events)
     kinds = "# What each event kind asks\n" + "\n".join(f"- {name}: {text}" for name, text in _EVENTS)
     authority = ("# Authority\nOn `pwf/managed` Issues (child-add takes an Issue over) you may split an Issue into "

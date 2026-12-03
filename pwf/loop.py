@@ -542,6 +542,8 @@ class Loop:
         dump["peer_chains"] = self.peer_chains()
         snap_path.write_text(json.dumps(dump, ensure_ascii=False, indent=1))
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
+               "language": markers.root_flag(snap.root.body, "language", "lang"),
+               "no_attention": markers.no_attention(snap.root.body),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
                "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA}
         env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path),
@@ -569,6 +571,7 @@ class Loop:
         return {"chain": self.ctx.chain, "root_title": snap.root.title, "pr": asdict(p), "issues": issues,
                 "partial_issues": sorted(_partial_issues(snap, p)),
                 "worktree": str(path), "branch": p.branch, "base": self.default_branch(p.repo),
+                "language": markers.root_flag(snap.root.body, "language", "lang"),
                 "rundir": str(self.prdir(p.id)), "spec_tree": str(self.spec_tree), "memory": self.memory_text(),
                 "plan_summary": "\n".join(others) or "(no other PRs)"}
 
