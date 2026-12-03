@@ -126,7 +126,7 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
              "then `git commit`. Never `git add -A`, `git add .` or `git commit -a`.\n"
              "- Never push, never open a PR, never write to Gitea (no API calls, no `gitea.py`). "
              "pworkflow pushes your commits and opens the PR.\n"
-             f"- Never force and never rewrite history (no rebase, `--amend`, or reset past existing commits). Never "
+             f"- Never force and never rewrite history (no rebase, `--amend`, or reset past existing commits; only exception: squashing your own unpushed commits for the secret scan, see the task). Never "
              f"touch other branches or any checkout outside {wt}.\n"
              "- A contract change or a cross-repository change (REST, WebSocket, parameters, artifact layout, anything "
              "another repository consumes) is out of scope: if the work needs one, write question.md (below).\n"
