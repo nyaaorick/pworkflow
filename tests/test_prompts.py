@@ -344,6 +344,13 @@ class ManagerTest(Base):
         ctx["memory"] = ""
         self.assertIn("none yet", prompts.manager(ctx, ["start"]))
 
+    def test_personal_chains_move_the_rules_to_spec_first_and_company_never(self):
+        rule = "Every project keeps its Spec in `spec/`"
+        base = dict(manager_ctx(), platform="github", spec_repo="me/App", spec_sha="a" * 40, spec_guidance=[])
+        for folder, shown in (("docs", True), ("spec", True), ("handbook", False), ("", False)):
+            self.assertEqual(rule in prompts.manager({**base, "spec_dir": folder}, ["start"]), shown, folder)
+        self.assertNotIn(rule, prompts.manager(manager_ctx(), ["start"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple, Union
 
 from . import budget, personal_review
+from .work import SPEC_FOLDERS
 
 DEFAULT_GATE = Path(personal_review.__file__)
 SCRIPT = "skills/review/scripts/review.py"
@@ -75,7 +76,7 @@ def project_gate(source: bytes, command: str, request: Path, checkout: Path, env
         script.write_bytes(source)
         result = _run_script(script, command, request, *args, cwd=checkout, env=env)
     if command == "prepare" and not result.strip():
-        raise ReviewInvalid("docs/review.py prepare produced no instructions")
+        raise ReviewInvalid("the review script's prepare produced no instructions")
     return result.strip()
 
 
@@ -173,6 +174,19 @@ def local_request(issue: Union[str, Sequence[str]], spec_repo: str, spec_sha: st
     if spec_dir:
         out["SPEC_DIR"] = spec_dir
     return out
+
+
+def spec_folder(spec_tree: Any, want: str) -> str:
+    """The Spec directory the copy at `spec_tree` really holds (work.spec_folder_snapshot copies one)."""
+    if want not in SPEC_FOLDERS:
+        return want
+    return next((f for f in SPEC_FOLDERS if (Path(spec_tree) / f).is_dir()), want)
+
+
+def review_rules(spec_tree: Any, folder: str) -> str:
+    """The project's review rules: `REVIEW.md` of the Spec this work was claimed under, "" without one."""
+    path = Path(spec_tree) / folder / "REVIEW.md"
+    return path.read_text(encoding="utf-8").strip() if folder and path.is_file() else ""
 
 
 def dir_guidance(spec_tree: Any, spec_dir: str) -> List[str]:

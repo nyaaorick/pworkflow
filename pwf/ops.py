@@ -398,6 +398,8 @@ def attention(ctx: Ctx, n: int, text: str, notifier: Optional[Notifier] = None) 
 
 
 def memory_issue(ctx: Ctx) -> int:
+    if not ctx.cfg.get("memory_repo"):
+        need_chain(ctx)                                       # personal: the chain's own repository holds its lessons
     return memory.ensure(ctx.forge, ctx.cfg["memory_repo"])
 
 
@@ -582,8 +584,9 @@ def doctor(ctx: Ctx, live: bool = False) -> int:
         check(f"cli {name}", lambda spec=spec: shutil.which(spec["argv"][0]) or _missing(spec["argv"][0]))
         if mcp_warning(spec):
             checks.append((False, f"cli {name} MCP", mcp_warning(spec)))
-    check("memory issue", lambda: ", ".join(f"#{i['number']} {i['state']}" for i in ctx.forge.search_issues(
-        ctx.cfg["memory_repo"], ["pwf/memory"])) or "missing (created on first run)")
+    check("memory issue", lambda: (", ".join(f"#{i['number']} {i['state']}" for i in ctx.forge.search_issues(
+        ctx.cfg["memory_repo"], ["pwf/memory"])) or "missing (created on first run)") if ctx.cfg.get("memory_repo")
+        else "in each chain's root repository")
     if ctx.chain:
         def labels() -> str:
             have = {lab["name"] for lab in ctx.forge.get_all(f"/repos/{ctx.repo}/labels")}

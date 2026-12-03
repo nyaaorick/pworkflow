@@ -120,10 +120,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(ops.adopt(ctx, args.repo, args.title, _issue_list(args.issues), body))
         return 0
     if cmd == "memory-add":
-        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], number, args.text))
         return 0
     if cmd == "memory-merge":
-        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.ids, args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], number, args.ids, args.text))
         return 0
     if cmd == "api":
         body = json.loads(ops.read_text_arg(args.data)) if args.data else None

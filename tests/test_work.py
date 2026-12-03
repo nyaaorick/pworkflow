@@ -80,45 +80,6 @@ class GitCase(unittest.TestCase):
         return git("rev-parse", ref, cwd=self.remotes / owner / f"{name}.git")
 
 
-class ProjectReviewSeedTests(GitCase):
-    def test_interrupted_commit_retries_and_parallel_branches_create_the_same_blob(self):
-        self.make_remote(REPO)
-        data = reviewflow.DEFAULT_GATE.read_bytes()
-        self.work.fetch(REPO)
-        checkout = self.work.worktree(REPO, "first")
-        hooks = self.tmp / "hooks"
-        hooks.mkdir()
-        hook = hooks / "pre-commit"
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
-        git("config", "core.hooksPath", str(hooks), cwd=checkout)
-        intent = self.tmp / "first-intent"
-        with self.assertRaises(WorkError):
-            self.work.seed_project_review(REPO, checkout, "origin/main", data, intent)
-        hook.unlink()
-        self.assertTrue(self.work.seed_project_review(REPO, checkout, "origin/main", data, intent))
-        other = self.work.worktree(REPO, "second")
-        self.assertTrue(self.work.seed_project_review(REPO, other, "origin/main", data, self.tmp / "second-intent"))
-        self.assertEqual(git("rev-parse", "HEAD:docs/review.py", cwd=other),
-                         git("rev-parse", "HEAD:docs/review.py", cwd=checkout))
-
-    def test_untracked_or_staged_author_file_is_preserved(self):
-        self.make_remote(REPO)
-        self.work.fetch(REPO)
-        checkout = self.work.worktree(REPO, "author")
-        head = self.work.head(checkout)
-        gate = checkout / "docs/review.py"
-        gate.parent.mkdir()
-        gate.write_text("author version")
-        for staged in (False, True):
-            if staged:
-                git("add", "docs/review.py", cwd=checkout)
-            with self.assertRaises(ValueError):
-                self.work.seed_project_review(REPO, checkout, "origin/main", b"default", self.tmp / "intent")
-            self.assertEqual(gate.read_text(), "author version")
-            self.assertEqual(self.work.head(checkout), head)
-
-
 class CloneFetchTests(GitCase):
     def test_clone_creates_once_and_reuses(self) -> None:
         self.make_remote(REPO)
@@ -379,6 +340,25 @@ class InRepositorySpecTests(GitCase):
 
     def files(self, root: Path) -> list:
         return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() or p.is_symlink())
+
+    def commit_all(self, cwd: Path) -> str:
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "x", cwd=cwd)
+        return git("rev-parse", "HEAD", cwd=cwd)
+
+    def test_spec_is_read_once_it_holds_rules_and_docs_until_then(self) -> None:
+        def folder(sha: str) -> set:
+            return {reviewflow.spec_folder(self.work.spec_folder_snapshot(self.APP, sha, want), want)
+                    for want in ("docs", "spec")}                # a chain bound to either goes on
+        self.assertEqual(folder(self.sha), {"spec"})             # the rules are in spec/; docs/ is for users
+        other = self.work.worktree(self.APP, "move", "main")
+        git("rm", "-q", "spec/link.py", cwd=other)
+        git("mv", "spec/roadmap.md", "spec/contracts", "docs/", cwd=other)
+        self.assertEqual(folder(self.commit_all(other)), {"docs"})   # not moved yet: spec/ holds no rule
+        git("rm", "-rq", "docs", "spec", cwd=other)
+        bare = self.work.spec_folder_snapshot(self.APP, self.commit_all(other), "spec")
+        self.assertEqual(self.files(bare), ["AGENTS.md", "README.md"])      # the first PR can create spec/
+        with self.assertRaises(WorkError):                       # any other directory must exist
+            self.work.spec_folder_snapshot(self.APP, self.sha, "handbook")
 
     def test_copies_the_directory_and_the_root_files_only(self) -> None:
         snap = self.work.spec_snapshot(self.APP, self.sha, "spec/")

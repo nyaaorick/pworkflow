@@ -28,7 +28,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import size
 
-PROJECT_GATE = "docs/review.py"
+PROJECT_GATE = "spec/review.py"         # optional: a project with checks of its own; pworkflow's is the default
+SPEC_FOLDERS = ("spec", "docs")          # a project keeps its Spec in spec/; docs/ is where older ones still have it
 GIT_TIMEOUT = 900            # seconds; a hung fetch must not block the loop forever
 SPEC_ROOT_FILES = ("AGENTS.md", "CLAUDE.md", "README.md")   # copied beside an in-repository Spec
 
@@ -101,6 +102,10 @@ class WorkError(RuntimeError):
         self.stderr = _scrub(stderr or "").strip()
         self.returncode = returncode
         super().__init__(f"{self.cmd} failed ({returncode}): {self.stderr}")
+
+
+class SpecMissing(WorkError):
+    """The repository has no such Spec directory at that commit."""
 
 
 class Work:
@@ -327,7 +332,7 @@ class Work:
         if key not in self._sizes:
             total, rust = 0, []
             for name, n in size.numstat(self._git(["diff", "--numstat", "-z", "-M", mine, head], path)):
-                if size.counts(name) and name != PROJECT_GATE:      # pworkflow adds that file itself
+                if size.counts(name):
                     total += n
                     if name.endswith(".rs"):
                         rust.append(name)
@@ -350,41 +355,6 @@ class Work:
         if kind != "blob" or mode not in ("100644", "100755"):
             raise ValueError(f"{PROJECT_GATE} at {base} must be a regular Python file")
         return self._cat_blobs(checkout, [obj])[0]
-
-    def seed_project_review(self, repo: str, checkout: Path, base: str, default: bytes, intent: Path) -> bool:
-        """Add the same file to concurrent delivery branches; preserve project and author changes."""
-        with self._repo_lock_for(repo):
-            if self.project_review_source(checkout, base) is not None:
-                return False
-            if self._git(["ls-tree", "HEAD", "--", PROJECT_GATE], checkout):
-                return False
-            target = checkout / PROJECT_GATE
-            if target.parent.is_symlink() or (target.parent.exists() and not target.parent.is_dir()):
-                raise ValueError(f"Cannot add {PROJECT_GATE}: docs is not a regular directory")
-            head = self.head(checkout)
-            resuming = intent.is_file() and intent.read_text() == head
-            index = self._git(["ls-files", "--stage", "--", PROJECT_GATE], checkout)
-            if index:
-                mode, blob, stage = index.split("\t", 1)[0].split()
-                if not (resuming and mode == "100644" and stage == "0" and
-                        self._cat_blobs(checkout, [blob])[0] == default):
-                    raise ValueError(f"Preserve the staged changes to {PROJECT_GATE} before review")
-            if target.exists() or target.is_symlink():
-                if not (resuming and not target.is_symlink() and target.is_file() and target.read_bytes() == default):
-                    raise ValueError(f"Preserve the existing local {PROJECT_GATE} before review")
-            if self._git(["status", "--porcelain", "--untracked-files=no", "--", ".", f":(exclude){PROJECT_GATE}"],
-                         checkout):
-                raise ValueError(f"Preserve the pending worktree changes before adding {PROJECT_GATE}")
-            intent.write_text(head)
-            target.parent.mkdir(exist_ok=True)
-            if not target.exists():
-                with target.open("xb") as out:
-                    out.write(default)
-            self._git(["add", "-f", "--", PROJECT_GATE], checkout)
-            self._git(["-c", "user.name=pworkflow", "-c", "user.email=pworkflow@localhost",
-                       "commit", "--only", "-m", "Add the personal project review gate", "--", PROJECT_GATE], checkout)
-            intent.unlink(missing_ok=True)
-            return True
 
     def push(self, path, branch: str, repo: Optional[str] = None) -> None:
         """Push HEAD to `branch` without forcing (a rejection raises), then refresh `origin/<branch>`."""
@@ -419,7 +389,22 @@ class Work:
             self._git(["worktree", "add", "--detach", str(path), sha], clone)
             return path
 
-    def spec_snapshot(self, repo: str, sha: str, spec_dir: str) -> Path:
+    def spec_folder_snapshot(self, repo: str, sha: str, spec_dir: str) -> Path:
+        """`spec_snapshot` of a project that keeps its Spec in `spec/`, or has yet to move it there, or moved it since
+        the chain started: `spec/` once it holds rules (`.md` files), else `docs/`, else the root files alone, so the
+        first PR can create `spec/`. Any other configured directory must exist."""
+        if spec_dir not in SPEC_FOLDERS:
+            return self.spec_snapshot(repo, sha, spec_dir)
+        for folder in SPEC_FOLDERS:
+            try:
+                path = self.spec_snapshot(repo, sha, folder)
+            except SpecMissing:
+                continue
+            if folder == "docs" or any((path / folder).rglob("*.md")):
+                return path
+        return self.spec_snapshot(repo, sha, spec_dir, required=False)
+
+    def spec_snapshot(self, repo: str, sha: str, spec_dir: str, required: bool = True) -> Path:
         """A read-only copy of a Spec kept inside a repository: `spec_dir` and the root's SPEC_ROOT_FILES at `sha`,
         nothing else (no worktree, no checkout of the code). Read from Git's objects, so `export-ignore` attributes
         cannot drop a file; symbolic links and submodules are left out. Made once per (sha, dir)."""
@@ -444,8 +429,8 @@ class Work:
                 if kind == "blob" and mode in ("100644", "100755") and not any(
                         x in ("", ".", "..", ".git") for x in parts):
                     blobs.append((name, obj))
-            if not any(name.startswith(folder + "/") for name, _ in blobs):
-                raise WorkError(["ls-tree", sha, folder], f"{repo} has no {folder}/ at {sha[:12]}")
+            if required and not any(name.startswith(folder + "/") for name, _ in blobs):
+                raise SpecMissing(["ls-tree", sha, folder], f"{repo} has no {folder}/ at {sha[:12]}")
             data = self._cat_blobs(clone, [obj for _, obj in blobs])
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
             shutil.rmtree(tmp, ignore_errors=True)

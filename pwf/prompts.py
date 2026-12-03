@@ -322,7 +322,8 @@ def _share(ctx: Dict[str, Any], *, focused: bool = False) -> str:
 
 
 def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: str, conditions_path: str,
-                   *, review_guide: str = "", project_instructions: str = "", action_path: str = "") -> str:
+                   *, review_guide: str = "", project_instructions: str = "", action_path: str = "",
+                   review_rules: str = "") -> str:
     """Independently review one PR against its pinned Spec."""
     _need(ctx, _REVIEWER_KEYS)
     wt, base_sha, head_sha, pr = ctx["worktree"], ctx["base_sha"], ctx["head_sha"], ctx["pr"]
@@ -390,6 +391,8 @@ def local_reviewer(ctx: Dict[str, Any], request: Dict[str, Any], report_path: st
            "   - `evidence`: at least one item: what you inspected and ran, with exact references.\n"
            f"2. Write {conditions_path}: {conditions}" + (_next_step(3, action_path) if action_path else "") + "Then exit.")
     guidance = f"# Local review guide\n{review_guide}" if review_guide else ""
+    if review_rules:
+        guidance = f"# This project's review rules ({ctx.get('spec_dir') or 'spec'}/REVIEW.md)\n{review_rules}"
     if project_instructions:
         guidance = _join(guidance, "# Project review instructions\n" + project_instructions)
     if repair:
@@ -456,6 +459,16 @@ _PLAN_RULES = (
 )
 
 
+SPEC_RULE = ("- Every project keeps its Spec in `spec/`. If main has no `spec/` with the project's rules, the first PR does only "
+             "this, with its own Issue: create `spec/`, move the files that hold rules there with `git mv` (design, "
+             "development and review rules, decisions), put the review rules in `spec/REVIEW.md`, and update every path "
+             "that names an old place (README, AGENTS.md, scripts, tests, CI). User documentation, images and release "
+             "notes stay in `docs/`, and so does a file a tool or GitHub looks for there (`CONTRIBUTING.md`). Nothing is "
+             "rewritten, and no other PR starts before it merges (`after`).\n"
+             "- Lessons are comments on an Issue of this chain's repository and as public as it is: write only what "
+             "concerns this repository, never credentials, paths of this machine or anything about another project.\n")
+
+
 def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
     """Manager session for the given events (strings such as "start", "retro:P1", "insertion:812")."""
     _need(ctx, _MANAGER_KEYS)
@@ -514,7 +527,8 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
             "one for your event before acting.")
     if _github(ctx):
         read = (_guidance(ctx, "# Read before deciding\nThe delivery standard") + "\n"
-                f"- pworkflow's own skills: {skills}/pwf-plan/SKILL.md (start, re-plan), {skills}/pwf-retro/SKILL.md "
+                + (SPEC_RULE if ctx.get("spec_dir") in ("docs", "spec") else "")
+                + f"- pworkflow's own skills: {skills}/pwf-plan/SKILL.md (start, re-plan), {skills}/pwf-retro/SKILL.md "
                 f"(retro), {skills}/pwf-triage/SKILL.md (triage, question, main-red, conflicting insertions). Read "
                 "the one for your event before acting.")
     memory = "# Lessons so far\n<memory>\n" + _text(ctx, "memory", "(none yet)") + "\n</memory>"
