@@ -149,11 +149,16 @@ def _question_rule(ctx: Dict[str, Any], stop: str) -> str:
             "A question about the path is yours: decide it, and note the decision in pr.md.")
 
 
+CLEAN_HISTORY = ("The repository's secret scan also reads every commit of the branch, and pworkflow never force-pushes. Before "
+                 "you exit run it over `origin/<base>..HEAD` (false positives count: no 40-digit commit ids in files). If a "
+                 "commit you have not pushed has a hit, squash your unpushed commits into one clean commit.")
+
+
 def implementer(ctx: Dict[str, Any]) -> str:
     """First implementation of a plan PR."""
     frame = _worker_frame(ctx, "You are the implementer for")
     task = ("# Task\nYour task: deliver the Issues above on the branch, in the worktree. Read the Issues, the "
-            "plan and the lessons first, then follow start-task.")
+            "plan and the lessons first, then follow start-task. " + CLEAN_HISTORY)
     deliverable = (f"# Deliverable\nLast step: write {ctx['rundir']}/pr.md.\n"
                    "- Line 1: the PR title, plain text, Simplified Chinese.\n"
                    "- The rest: the PR body, Simplified Chinese, following the repository's pull request template "
@@ -190,7 +195,7 @@ def repair(ctx: Dict[str, Any], kind: str, details: str) -> str:
         raise ValueError(f"unknown repair kind {kind!r}; expected one of {REPAIR_KINDS}")
     frame = _worker_frame(ctx, "You are the implementer, now repairing, for")
     task = ("# Task (repair: " + kind + ")\nThe branch already has an open PR; repair it, do not start over. "
-            "Commit the fix on the same branch; pworkflow pushes it.\n"
+            "Commit the fix on the same branch; pworkflow pushes it. " + CLEAN_HISTORY + "\n"
             + _REPAIR_TASKS[kind].format(details=str(details).strip(), base=ctx["base"]))
     deliverable = (f"# Deliverable\nCommits on the branch. {ctx['rundir']}/pr.md stays as it is unless the scope "
                    "changed; if it did, rewrite it in the same format (title on line 1, Simplified Chinese body, "

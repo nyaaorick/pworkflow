@@ -22,6 +22,7 @@ class RootMarkers(unittest.TestCase):
     def test_fail_fast_reaches_every_role(self):
         source = (pathlib.Path(prompts.__file__)).read_text(encoding="utf-8")
         self.assertEqual(source.count('" " + FAIL_FAST'), 3)   # worker, reviewer and manager frames
+        self.assertEqual(source.count("+ CLEAN_HISTORY"), 2)   # implementer and repair tasks
         self.assertIn("no compatibility in either direction", prompts.FAIL_FAST)
 
     def _ctx(self, body):
