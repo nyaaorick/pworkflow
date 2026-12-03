@@ -14,9 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import chain, intake, markers, memory, profiles
+from . import budget, chain, intake, markers, memory, profiles
 from .forge import Forge, ForgeError
-from .model import LABELS, Plan
+from .model import LABELS, Plan, PlanPR
 from .notify import Notifier
 from .sessions import is_chain_locked
 from .work import Work
@@ -31,7 +31,9 @@ PLAN_SCHEMA = """{"v": 1, "parallel": 3, "prs": [
 - issues: chain Issue numbers this PR delivers (one PR may deliver several; an Issue may span several PRs).
 - after: ids that must MERGE before this PR starts (no stacking). group: one in-flight PR per group.
 - files: predicted paths or directory prefixes; used to keep overlapping PRs apart.
-- attempt: bump it to restart a PR after a triage (resets its repair and review counts).
+- attempt: bump it to restart a PR after a triage (resets its per-attempt repair limits; failed reviews keep counting).
+- replaces: ids of earlier PRs whose work this one takes over, also under a new Issue; their failed reviews count here.
+- retired (top level, beside prs): ids of PRs with failed reviews that you drop and nothing takes over.
 - main_fix: true only for a PR that repairs a red main (forward fix or revert); it may merge while main is red.
 - parallel: worker sessions at once. basis is stamped by plan-put."""
 
@@ -302,9 +304,70 @@ def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
         raise SystemExit("plan rejected:\n  " + "\n  ".join(errors))
     plan.basis = supplied_basis or chain.fingerprint(root, children)
     current = chain.latest_plan(root.comments, ctx.operator)
+    _stamp_carried(ctx, plan, current, root.comments)
     plan.v = current.v + 1 if current else 1
     ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow plan updated."))
     return plan
+
+
+def _spent(ctx: Ctx, p: PlanPR, root_comments: List[Any]) -> int:
+    """Failed reviews plan PR `p` has used so far, read from its PR on the forge (0 once it has merged)."""
+    raw = ctx.forge.pr_by_branch(p.repo, ctx.forge.default_branch(p.repo), p.branch)
+    if raw and raw.get("merged"):
+        return 0
+    comments = [chain.comment_from(c) for c in ctx.forge.comments(p.repo, int(raw["number"]))] if raw else []
+    return budget.spent(p, budget.reviews(comments, ctx.operator, p.id),
+                        budget.granted(root_comments, ctx.operator, p.id))
+
+
+def _stamp_carried(ctx: Ctx, plan: Plan, current: Optional[Plan], root_comments: List[Any]) -> None:
+    """Carry failed reviews over to the PRs that take over (budget.py). What the manager wrote in `carried` is ignored."""
+    entries = {p.id: p for p in current.prs} if current else {}
+    earlier = dict(entries)                                   # every id the chain ever planned, its newest entry
+    for c in sorted(root_comments, key=lambda c: c.id, reverse=True):
+        old = markers.plan_from_comment(c.body) if c.user == ctx.operator else None
+        for p in old.prs if old else []:
+            earlier.setdefault(p.id, p)
+    used: Dict[str, int] = {}
+
+    def spent(pid: str) -> int:
+        if pid not in used:
+            used[pid] = _spent(ctx, earlier[pid], root_comments)
+        return used[pid]
+
+    for p in plan.prs:
+        unknown = [r for r in p.replaces if r not in earlier]
+        if unknown:
+            raise SystemExit(f"plan rejected:\n  plan PR {p.id!r}: replaces names unknown PR {unknown[0]!r}")
+        was = earlier.get(p.id)
+        known = set(was.replaces) if was else set()
+        p.carried = (was.carried if was else 0) + sum(spent(r) for r in p.replaces if r not in known)
+        if was and (was.repo, was.branch) != (p.repo, p.branch):      # the old branch's PR is no longer found by this id
+            p.carried = spent(p.id) + p.carried - was.carried
+        p.replaces = list(dict.fromkeys([*(was.replaces if was else []), *p.replaces]))
+    named = {r for p in plan.prs for r in p.replaces} | set(plan.retired)
+    for pid in entries:
+        if plan.get(pid) is None and pid not in named and spent(pid):
+            raise SystemExit(f"plan rejected:\n  {pid} has {spent(pid)} failed review(s) and left the plan. Name it in "
+                             "`replaces` of the PR that takes over its work, or in the top-level `retired` list when "
+                             "nothing does.")
+
+
+def grant(ctx: Ctx, pr_id: str, n: int) -> None:
+    """A person allows plan PR `pr_id` `n` more failed reviews and clears the attention it raised."""
+    if os.environ.get("PWF_SNAPSHOT_BASIS"):                  # set for manager sessions only
+        raise SystemExit("pwf grant: only a person grants more failed reviews")
+    if n < 1:
+        raise SystemExit("pwf grant: N must be at least 1")
+    plan = chain.latest_plan([chain.comment_from(c) for c in ctx.forge.comments(ctx.repo, ctx.root)], ctx.operator)
+    entry = plan.get(pr_id) if plan else None
+    if entry is None:
+        raise SystemExit(f"pwf grant: no plan PR {pr_id}")
+    ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('grant', pr=pr_id, n=n)}\n"
+                                          f"Plan PR {pr_id} may fail {n} more reviews.\n")
+    for number in entry.issues:
+        if "pwf/attention" in label_names(ctx.forge.issue(ctx.repo, number)):
+            ctx.forge.remove_label(ctx.repo, number, "pwf/attention")
 
 
 def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:

@@ -39,6 +39,7 @@ You have full authority over `pwf/managed` Issues: split, merge, close, rewrite,
 
 Start from the published plan and apply only the difference; running it twice must give the same plan.
 
+- A PR that takes over another PR's work names it in `replaces`, even under a new Issue. A PR with failed reviews that nothing takes over goes into the top-level `retired` list.
 - Never delete or renumber a PR already started or merged: keep its `id`, `branch` and `issues` (the loop finds a PR by branch and closes Issues from merged PRs). PRs not yet started may be reshaped freely, and a dropped PR's id is never reused.
 - Place each new Issue, including follow-ups a reviewer opened for its conditions: those sharing files go into one PR, otherwise by area, after the PR they refine.
 - An Issue edited under an open PR: record the change in `notes` and bump `attempt`, so the PR is reviewed again against the new scope. Leave other PRs in flight alone.

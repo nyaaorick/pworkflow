@@ -58,6 +58,10 @@ def parser() -> argparse.ArgumentParser:
     say = sub.add_parser("say", help="user insertion: a /pwf comment on the chain root")
     say.add_argument("ref")
     say.add_argument("text")
+    grant = sub.add_parser("grant", help="allow a plan PR more failed reviews (a person's decision)")
+    grant.add_argument("ref")
+    grant.add_argument("pr", help="plan PR id, such as P3")
+    grant.add_argument("n", type=int, help="how many more failed reviews")
     adopt = sub.add_parser("adopt", help="create a chain root blocked by existing Issues (then add pwf/go)")
     adopt.add_argument("repo")
     adopt.add_argument("--title", required=True)
@@ -100,7 +104,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     if args.cmd == "profile":
         return profile_cmd(args)
-    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "launchd") else args.chain
+    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "grant", "launchd") else args.chain
     shadow = bool(getattr(args, "shadow", False) or os.environ.get("PWF_SHADOW"))
     ctx = ops.load(args.config, ref, shadow, profile=args.profile)
     cmd = args.cmd
@@ -163,6 +167,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 loop.tick()
             return 0
         loop.run_forever(open_ui=sys.platform == "darwin" and not args.no_ui)
+        return 0
+    if cmd == "grant":
+        ops.grant(ctx, args.pr, args.n)
         return 0
     if cmd == "say":
         ops.say(ctx, args.text)

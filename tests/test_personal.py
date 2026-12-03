@@ -70,9 +70,14 @@ if flag.exists():                                       # a late commit lands af
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
                     "--allow-empty", "-m", "late change"], check=True)
 fail = d.parents[2] / "fail-once"
-blockers = ["Invalid return in the changed caller."] if fail.exists() else []
-if blockers:
+always = (d.parents[2] / "fail-always").exists() and d.parents[0].name == "P1"
+blockers = ["Invalid return in the changed caller."] if fail.exists() or always else []
+if blockers and not always:
     fail.unlink()
+step = d.parents[2] / "next-step"
+if blockers and step.exists():
+    (d / "action.json").write_text(step.read_text())
+    step.unlink()
 (d / "report.json").write_text(json.dumps({
     "head_sha": req["HEAD_SHA"], "spec_sha": req["SPEC_SHA"], "verdict": "FAIL" if blockers else "PASS",
     "summary": "fake reviewer: review complete.", "blockers": blockers,
@@ -135,6 +140,7 @@ class PersonalEndToEnd(unittest.TestCase):
                    "spec_repo": SPEC, "memory_repo": SPEC,
                    "repos": {REPO: {"auto_merge": True, "verify": ["ls work-*.txt", "git log -1 --format=%s"]}}}}}
         self.cfg, self.gh, self.root = cfg, gh, root
+        self.attempt, self.brief = 1, ""
         self.start()
 
     def start(self) -> None:
@@ -178,8 +184,12 @@ class PersonalEndToEnd(unittest.TestCase):
                 if event.startswith("retro:"):
                     ops.retro_done(self.ctx, event.split(":", 1)[1], "复盘: 无")
             plan = {"parallel": 2, "prs": [
-                {"id": "P1", "repo": REPO, "issues": [self.a], "branch": "feat/one", "title": "一"},
+                {"id": "P1", "repo": REPO, "issues": [self.a], "branch": "feat/one", "title": "一",
+                 "attempt": self.attempt, "notes": self.brief},
                 {"id": "P2", "repo": REPO, "issues": [self.b], "branch": "feat/two", "title": "二"}]}
+            if manager.kind.find("triage:P1") >= 0:            # this manager always tries once more
+                self.attempt += 1
+                plan["prs"][0].update(attempt=self.attempt, notes="Use the parser the project already has.")
             ops.plan_put(self.ctx, json.dumps(plan), "计划")
 
     def run_chain(self, ticks=40, until=None):
@@ -483,6 +493,49 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertIn(("repair", "P1"), actions)
         prompts = list((self.ctx.rundir / "sessions").glob("impl_P1-*.prompt"))
         self.assertTrue(any("repair-me" in prompt.read_text() for prompt in prompts))
+
+    def test_a_redesign_verdict_wakes_the_manager_and_repairs_the_same_commit_without_another_review(self) -> None:
+        (self.ctx.rundir / "fail-once").touch()
+        (self.ctx.rundir / "next-step").write_text('{"action": "redesign", "reason": "Regexes cannot parse this."}')
+        seen = self.run_chain(until=lambda _: bool(self.merges()))
+        self.assertTrue(self.merges(), seen)
+        first, second = self.reviews("feat/one")[:2]
+        self.assertEqual((first["verdict"], first["action"], first["attempt"]), ("FAIL", "redesign", "1"))
+        self.assertEqual((second["verdict"], second["attempt"]), ("PASS", "2"))
+        self.assertNotEqual(first["sha"], second["sha"])                  # the failed commit was not reviewed again
+        p1 = [k for k in seen if k[1] == "P1" and k[0] in ("review", "repair")]
+        self.assertEqual(p1[:3], [("review", "P1"), ("repair", "P1"), ("review", "P1")])
+        prompts = [p.read_text() for p in (self.ctx.rundir / "sessions").glob("impl_P1-*.prompt")]
+        self.assertTrue(any("Use the parser the project already has." in t and "Regexes cannot parse this." in t
+                            and "the brief decides the approach" in t for t in prompts))
+        manager = [p.read_text() for p in (self.ctx.rundir / "sessions").glob("manager-*.prompt")]
+        self.assertTrue(any("- triage:P1" in t and "redesign" in t for t in manager))
+
+    def test_a_pr_that_keeps_failing_stops_for_the_user_and_stays_open(self) -> None:
+        (self.ctx.rundir / "fail-always").touch()
+        seen = self.run_chain(ticks=80, until=lambda _: bool(self.notes))
+        self.assertTrue(self.notes, seen)
+        fails = self.reviews("feat/one")
+        self.assertEqual([f["verdict"] for f in fails], ["FAIL"] * 4)
+        self.assertEqual(len({f["sha"] for f in fails}), 4)
+        self.assertEqual(sorted({f["attempt"] for f in fails}), ["1", "2"])     # the new attempt did not reset the count
+        self.assertIn("pwf grant", self.notes[0])
+        self.assertIn("pwf/attention", ops.label_names(self.gh.issue(REPO, self.a)))
+        self.assertEqual(self.gh.pull(REPO, self.pr_number("feat/one"))["state"], "open")
+        seen = self.run_chain(ticks=4)
+        self.assertNotIn(("repair", "P1"), seen)
+        self.assertNotIn(("review", "P1"), seen)
+        ops.grant(self.ctx, "P1", 1)
+        (self.ctx.rundir / "fail-always").unlink()
+        self.run_chain(ticks=30, until=lambda _: bool(self.merges()))
+        self.assertEqual([n for n, _ in self.merges()][:1], [self.pr_number("feat/one")])
+
+    def test_a_malformed_next_step_is_an_ordinary_repair(self) -> None:
+        (self.ctx.rundir / "fail-once").touch()
+        (self.ctx.rundir / "next-step").write_text('{"action": ')
+        seen = self.run_chain(until=lambda _: bool(self.merges()))
+        self.assertIn(("repair", "P1"), seen)
+        self.assertNotIn("action", self.reviews("feat/one")[0])
 
     def test_a_new_attempt_reviews_the_same_head_again(self) -> None:
         self.cfg["profiles"]["personal"]["repos"][REPO]["auto_merge"] = False

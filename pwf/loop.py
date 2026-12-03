@@ -16,7 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from . import chain, intake, markers, memory, ops, profiles, prompts, reviewflow, state, verify
+from . import budget, chain, intake, markers, memory, ops, profiles, prompts, reviewflow, state, verify
 from .act import PENDING, Privileged
 from .forge import ForgeError
 from .model import LABELS, Action, LocalFacts, PlanPR, Policy, PullRequest, Snapshot, failure_key
@@ -153,16 +153,7 @@ HANDBACK_REASONS = {"pr-closed": "the PR was closed", "foreign-push": "someone e
 TICK_ERRORS = (ForgeError, WorkError, reviewflow.ReviewInvalid, OSError, ValueError, KeyError)
 
 
-def _partial_issues(snap: Optional[Snapshot], p: PlanPR) -> Set[int]:
-    """Issues shared by `p` and at least one other unmerged PR in the plan (must not carry `Closes #n`)."""
-    if not snap or not snap.plan:
-        return set()
-    out: Set[int] = set()
-    for n in p.issues:
-        others = [q for q in snap.plan.prs if q.id != p.id and n in q.issues]
-        if any(not (snap.prs.get(q.id) and snap.prs[q.id].merged) for q in others):
-            out.add(n)
-    return out
+_partial_issues = budget.partial_issues
 
 
 class Loop:
@@ -564,8 +555,16 @@ class Loop:
         (d / "conclusion.md").write_text(conclusion)
         if verdict == "CONDITIONAL":
             self.open_conditions(snap, pr, conditions)
+        extra = {}
+        if verdict == "FAIL":
+            step, reason = reviewflow.load_action(d / "action.json")
+            if step != "fix":
+                extra["action"] = step
+                conclusion += f"\n### Next step\n- {step}: {reason or 'no reason given'}\n"
+        if (d / "scope").is_file():                # what the reviewer was asked to judge, not what the Issue says now
+            extra["scope"] = (d / "scope").read_text(encoding="ascii").strip()
         self.priv.publish_review(p.repo, pr.number, p.issues, p.id, sha, verdict, attempt, conclusion,
-                                 spec=str(request.get("SPEC_SHA") or ""))
+                                 spec=str(request.get("SPEC_SHA") or ""), **extra)
         return True
 
     def open_conditions(self, snap: Snapshot, pr: PullRequest, conditions: List[dict]) -> None:
@@ -705,7 +704,12 @@ class Loop:
         details = ""
         if kind == "review":
             hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
-            details = hit[0].body if hit else ""
+            if not hit:                            # an earlier attempt's FAIL on this very commit (state._standing_fail)
+                hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, verdict="FAIL",
+                                   sha=pr.head_sha)
+                details = ("An earlier attempt got this FAIL on the current commit. The manager has since revised the "
+                           "brief above; where the two differ, the brief decides the approach.\n\n" if hit else "")
+            details += hit[0].body if hit else ""
         elif local:
             result = self.local_ci_result(p, pr)
             if not result or result.get("ok"):
@@ -828,6 +832,9 @@ class Loop:
             return  # adopted PR: normal push and snapshot refresh before reviewing the new head
         d = self.review_dir(p.id, pr.head_sha, p.attempt)
         (d / "conditions.json").unlink(missing_ok=True)
+        (d / "action.json").unlink(missing_ok=True)
+        (d / "scope").write_text(budget.scope((snap.children.get(n) for n in p.issues),
+                                                      budget.partial_issues(snap, p)), encoding="ascii")
         refs = [f"{p.repo}#{n}" for n in p.issues]
         acceptance = "\n\n".join(f"{i['ref']} {i['title']}\n{i['body']}" for i in ctx["issues"])
         versions = [{"repository": p.repo, "number": pr.number, "base_sha": pr.base_sha, "head_sha": pr.head_sha}]
@@ -855,12 +862,15 @@ class Loop:
                 (self.prdir(p.id) / "question.md").write_text(f"Project review gate needs attention: {exc}")
                 return
             prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
-                                            review_guide=review_guide, project_instructions=instructions)
+                                            review_guide=review_guide,
+                                            project_instructions=instructions,
+                                            action_path=str(d / "action.json"))
         else:
             request = reviewflow.build_request(", ".join(refs), ctx["spec_sha"], acceptance, versions)
             (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
             instructions = reviewflow.prepare(ctx["spec_tree"], d / "request.json")
-            prompt = prompts.reviewer(ctx, instructions, str(d / "report.json"), str(d / "conditions.json"))
+            prompt = prompts.reviewer(ctx, instructions, str(d / "report.json"), str(d / "conditions.json"),
+                                      str(d / "action.json"))
         started = self.sessions.spawn(f"review:{p.id}", "reviewer", p.id, p.attempt, ctx["worktree"], prompt,
                                       self.timeout("reviewer"), kind=pr.head_sha, env={"PWF_REVIEW_DIR": str(d)},
                                       **self.unset_kw())
