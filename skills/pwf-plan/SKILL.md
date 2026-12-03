@@ -43,7 +43,7 @@ Start from the published plan and apply only the difference; running it twice mu
 - Place each new Issue, including follow-ups a reviewer opened for its conditions: those sharing files go into one PR, otherwise by area, after the PR they refine.
 - An Issue edited under an open PR: record the change in `notes` and bump `attempt`, so the PR is reviewed again against the new scope. Leave other PRs in flight alone.
 - Closed and `pwf/skip` Issues count as done: re-plan what depended on them. A merge closes Issues too, so the change that woke you may be only that; then change nothing.
-- A PR dropped from the plan stops, but its open PR does not close itself: close it with a comment in the chain's language, and close or re-home each Issue it carried. Never leave an open Issue without a PR.
+- Never close a PR; only a person does. A PR dropped from the plan stops, and its open PR stays open: comment on it in the chain's language why it is dropped, what replaces it and that closing it is the user's decision, and name it in the plan-put summary. Close or re-home each Issue it carried. Never leave an open Issue without a PR.
 
 ## 5. Finish
 

@@ -9,9 +9,10 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import chain, intake, markers, memory, profiles
 from .forge import Forge, ForgeError
@@ -211,10 +212,36 @@ _PRIVILEGED_API = re.compile(r"^/repos/[^/]+/[^/]+/(?:pulls/\d+/(?:merge|reviews
                              r"contents/|branches/[^?]*/protection|rulesets|collaborators|hooks|keys|actions/secrets)")
 
 
-def check_api(ctx: Ctx, method: str, path: str) -> None:
-    if ctx.platform == "github" and method.upper() != "GET" and _PRIVILEGED_API.match(path.split("?", 1)[0]):
-        raise SystemExit(f"pwf api: {method.upper()} {path} is a privileged write; only the loop merges, approves "
+# A PR stays open until it merges or a person closes it. Only the loop's CI refire closes one, and reopens it at once.
+_ITEM_API = re.compile(r"^/repos/([^/]+/[^/]+)/(pulls|issues)/(\d+)$")
+_BRANCH_API = re.compile(r"^/repos/[^/]+/[^/]+/branches/.+")
+_CLOSE_QUERY = re.compile(r"closePullRequest|deleteRef|updateRefs")
+
+
+def check_api(ctx: Ctx, method: str, path: str, body: Any = None) -> None:
+    method = method.upper()
+    if method == "GET":
+        return
+    route = re.sub(r"/+", "/", urllib.parse.unquote(path.split("?", 1)[0])).rstrip("/")
+    if ctx.platform == "github" and (_PRIVILEGED_API.match(route) or _PRIVILEGED_API.match(path.split("?", 1)[0])):
+        raise SystemExit(f"pwf api: {method} {path} is a privileged write; only the loop merges, approves "
                          "or pushes")
+    if ctx.platform == "github" and route.startswith("/repositories/"):
+        raise SystemExit(f"pwf api: {method} {path}: name the repository as /repos/OWNER/NAME")
+    item = _ITEM_API.match(route)
+    closes = method == "DELETE" or (isinstance(body, dict) and str(body.get("state", "")).lower() == "closed")
+    if item and closes:
+        repo, kind, number = item.group(1), item.group(2), int(item.group(3))
+        try:
+            is_pr = kind == "pulls" or bool(ctx.forge.issue(repo, number).get("pull_request"))
+        except (ForgeError, OSError, ValueError) as exc:
+            raise SystemExit(f"pwf api: cannot tell whether #{number} is a PR, so it is not closed: {exc}") from None
+        if is_pr:
+            raise SystemExit(f"pwf api: {method} {path} would close PR #{number}. Leave it open and comment why; "
+                             "only a person closes a PR")
+    if (method == "DELETE" and _BRANCH_API.match(route)) or (route.endswith("/graphql") and
+                                                             _CLOSE_QUERY.search(json.dumps(body))):
+        raise SystemExit(f"pwf api: {method} {path} can close an open PR; only a person does that")
 
 
 def worker_env_unset(ctx: Ctx) -> List[str]:

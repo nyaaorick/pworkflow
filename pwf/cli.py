@@ -118,8 +118,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.ids, args.text))
         return 0
     if cmd == "api":
-        ops.check_api(ctx, args.method, args.path)
         body = json.loads(ops.read_text_arg(args.data)) if args.data else None
+        ops.check_api(ctx, args.method, args.path, body)
         print(json.dumps(ctx.forge.request(args.method.upper(), args.path, body), ensure_ascii=False, indent=1))
         return 0
 

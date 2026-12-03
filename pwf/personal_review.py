@@ -1,6 +1,8 @@
 """Project review gate. Run with prepare REQUEST or conclude REQUEST REPORT."""
 
 import json
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +10,49 @@ from pathlib import Path
 
 LOCAL_VERDICTS = ("PASS", "FAIL")
 LOCAL_REPORT_KEYS = {"head_sha", "spec_sha", "verdict", "summary", "blockers", "evidence"}
+
+# Markdown code spans and fences, then double-quoted text: what is inside is one name or one command.
+QUOTED = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d", re.S)
+COMMAND = re.compile(r"(?:\w+=\S+\s+)*(?:\S*/)?(?:git|python[\d.]*|pytest|uv|cargo|just|make|node|npm|npx|pnpm|bun|go|sh|bash"
+                     r"|zsh|env|rg|grep|sed|awk|cat|head|tail|diff|ls|wc|gh)\s")
+
+
+# What may stand right before a path: nothing, a space, or punctuation that is not part of a path.
+BEFORE = r"(?<![^\s:=(\[{<>|'\"`,;\u2018-\u201d\u3000-\u303f\uff00-\uff20])"
+
+
+def _reference(path):
+    """`path` as a whole name: no other path characters touch it. `:13-20` or `#L13` may follow."""
+    return BEFORE + r"(?:\./)?" + re.escape(path) + r"(?![\w/\\~@%+-]|\.[\w~])"
+
+
+def evidence_names_path(path, evidence):
+    """Whether an evidence item names the file `path`. In quotes, a space before the path makes it another file's
+    name (`archived docs/review.py`) unless the quoted text is a command with the path as one of its words."""
+    name = re.compile(_reference(path))
+
+    def quoted_names(text):
+        if name.match(text):
+            return True
+        if not COMMAND.match(text):
+            return False
+        try:
+            lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+            lexer.whitespace_split, lexer.commenters = True, ""
+            return any(name.match(word.split("=", 1)[-1]) or name.match(word.split(":", 1)[-1]) for word in lexer)
+        except ValueError:                                # unbalanced quotes: not a command
+            return False
+
+    for item in evidence:
+        for found in QUOTED.finditer(item):
+            ticks, code, straight, curly = found.groups()
+            text = code or straight or curly
+            lines = text.splitlines() if ticks and len(ticks) > 2 else [text]
+            if any(quoted_names(line.strip()) for line in lines):
+                return True
+        if name.search(QUOTED.sub(" | ", item)):
+            return True
+    return False
 
 
 def validate(req, rep):
@@ -37,7 +82,9 @@ def main(args):
     if args[0] == "prepare" and len(args) == 2:
         print("Review in English. Follow the normal entry point through the one or two highest-risk changed "
               "behaviors or interfaces and their nearest affected callers. Support each finding with a concrete "
-              "changed file path and observed behavior or focused check. Scope structural feedback to the changed paths.")
+              "changed file path and observed behavior or focused check. Scope structural feedback to the changed paths. "
+              "Name at least one changed file in the evidence by its full repository path, such as "
+              "`path/to/file.py:13-20`.")
         if request.get("REPAIR"):
             print("Use the two repair endpoints and previously reported findings in the review instructions.")
         if request.get("QUESTION_FILE"):
@@ -54,7 +101,7 @@ def main(args):
                                         text=True).strip())
         paths = subprocess.check_output(["git", "diff", "--name-only", "-z", base, request["HEAD_SHA"], "--"])
         changed = [name.decode("utf-8", "replace") for name in paths.split(b"\0") if name]
-        if changed and not any(path in evidence for evidence in report["evidence"] for path in changed):
+        if changed and not any(evidence_names_path(path, report["evidence"]) for path in changed):
             raise ValueError("evidence must name a changed file and describe the behavior inspected or check run")
         print(json.dumps({"verdict": report["verdict"]}))
         return
