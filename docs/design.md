@@ -132,7 +132,9 @@ The manager plays the tech lead. It is the only AI that makes scheduling decisio
 **Authority.** On `pwf/managed` Issues the manager may redesign everything: split an Issue into several Issues or
 several PRs, deliver several Issues in one PR, close, rewrite bodies, narrow acceptance. Every change carries a comment
 saying what changed and why. An acceptance condition that cannot be verified moves to its own Issue and the original
-is narrowed. New Issues and PRs use English by default.
+is narrowed. New Issues and PRs use English by default. The manager never closes a PR (user 2026-12-02): one dropped
+from the plan stays open with a comment saying why and what replaces it, and the user decides. `pwf api` refuses the
+writes that would close one (`ops.check_api`); only the loop's CI refire closes a PR, and it reopens it at once.
 
 ## 8. Per-PR state machine
 

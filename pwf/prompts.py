@@ -447,7 +447,9 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
                  "acceptance condition that cannot be verified moves to its own Issue and the original is narrowed. "
                  "Multi-platform verification exception: verify and accept only on the current host platform — ignore "
                  "non-host platforms' live verification and never raise `pwf/attention` or split separate attention "
-                 "Issues for other platforms. New Issues carry a goal and an observable acceptance.")
+                 "Issues for other platforms. New Issues carry a goal and an observable acceptance. Never close a PR or "
+                 "delete its branch: leave one you drop from the plan open, comment on it why and what replaces it, and "
+                 "name it in the plan-put summary. Only a person closes a PR.")
     head, kinds, authority = _on_github(ctx, head), _on_github(ctx, kinds), _on_github(ctx, authority)
     plan = ("# The plan\nOne JSON object, published with plan-put:\n<plan-schema>\n"
             f"{str(ctx['plan_schema']).strip()}\n</plan-schema>\n" + "\n".join(f"- {r}" for r in _PLAN_RULES))
@@ -456,7 +458,7 @@ def manager(ctx: Dict[str, Any], events: Sequence[str]) -> str:
                 f"- `{pwf} snapshot`: print the chain as JSON (a copy from when you were woken is {ctx['snapshot_path']}); "
                 "run it again after writes.\n"
                 f"- `{pwf} api METHOD PATH [--data FILE]`: one Gitea API call, JSON body from FILE: edit or close "
-                "Issues, comment, read contents and PRs.\n"
+                "Issues, comment, read contents and PRs. It refuses to close a PR.\n"
                 f"- `{pwf} plan-put FILE --summary TEXT [--basis FINGERPRINT]`: publish the plan JSON in FILE with a "
                 "short summary, in the chain's language, of what it is and what changed. Make it the last command after any "
                 "Issue, label or dependency edits (api, child-new, child-add). By default it stamps the plan with "

@@ -200,6 +200,46 @@ class Isolation(unittest.TestCase):
             ops.check_api(self.personal, method, path)
         ops.check_api(self.company, "PUT", "/repos/me/App/pulls/5/merge")      # company: Gitea as before
 
+    def test_pwf_api_never_closes_a_pull_request(self) -> None:
+        """Only the loop's CI refire closes one, and it reopens it at once. A person closes a PR for good."""
+        def issue(repo: str, n: int) -> dict:
+            if n == 99:
+                raise OSError("forge down")
+            return {"number": n, "pull_request": {"url": "x"} if n == 5 else None}
+        closed = {"state": "closed"}
+        for ctx in (self.personal, self.company):
+            with mock.patch.object(ctx.forge, "issue", side_effect=issue):
+                for method, path, body in (
+                        ("PATCH", "/repos/me/App/pulls/5", closed), ("patch", "/repos/me/App/pulls/5/", closed),
+                        ("POST", "/repos/me/App/pulls/5", closed), ("PATCH", "/repos/me/App/pulls/5?x=1", {"state": "Closed"}),
+                        ("PATCH", "/repos/me/App//pulls/5", closed), ("PATCH", "/repos/me/App/%70ulls/5", closed),
+                        ("PATCH", "/repos/me/App/issues/5", closed), ("PATCH", "/repos/me/App/issues/5", {"state": "closed", "title": "t"}),
+                        ("DELETE", "/repos/me/App/issues/5", None), ("DELETE", "/repos/me/App/branches/feat/one", None),
+                        ("PATCH", "/repos/me/App/issues/99", closed)):              # unsure: stop
+                    with self.assertRaises(SystemExit, msg=(ctx.profile, method, path)):
+                        ops.check_api(ctx, method, path, body)
+                for method, path, body in (
+                        ("PATCH", "/repos/me/App/issues/6", closed), ("PATCH", "/repos/me/App/issues/5", {"title": "t"}),
+                        ("PATCH", "/repos/me/App/pulls/5", {"title": "t"}), ("PATCH", "/repos/me/App/pulls/5", {"state": "open"}),
+                        ("GET", "/repos/me/App/pulls/5", None), ("GET", "/repos/me/App/branches/main", None),
+                        ("POST", "/repos/me/App/issues/5/comments", {"body": "kept open", "state": "closed"})):
+                    ops.check_api(ctx, method, path, body)
+        with self.assertRaises(SystemExit):                                         # GitHub's other routes to the same write
+            ops.check_api(self.personal, "PATCH", "/repositories/1/pulls/5", closed)
+        with self.assertRaises(SystemExit):
+            ops.check_api(self.personal, "POST", "/graphql", {"query": "mutation{closePullRequest(input:{}){clientMutationId}}"})
+        ops.check_api(self.personal, "POST", "/graphql", {"query": "query{viewer{login}}"})
+
+    def test_the_api_command_checks_the_body_it_sends(self) -> None:
+        from pwf import cli
+        data = self.tmp / "body.json"
+        data.write_text('{"state": "closed"}')
+        with mock.patch.object(cli.ops, "load", return_value=self.personal), \
+                mock.patch.object(self.personal.forge, "request") as request:
+            with self.assertRaises(SystemExit):
+                cli.main(["api", "PATCH", "/repos/me/App/pulls/5", "--data", str(data)])
+            request.assert_not_called()
+
     def test_workers_do_not_inherit_the_personal_token(self) -> None:
         self.assertEqual(ops.worker_env_unset(self.company), [])
         with mock.patch.dict(os.environ, {"PWF_TEST_GH": "secret"}):

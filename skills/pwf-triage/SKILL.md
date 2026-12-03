@@ -24,8 +24,10 @@ Events `triage:<id>`, `question:<id>`, `main-red` and `insertion:<comment id>` w
 | It overlaps our own PRs, or an outside change voided the approach | Change the order (`after`, a shared `group`, corrected `files`). For a semantic conflict drop the PR and re-plan it from today's main with the new design in `notes`. |
 | Environment or infrastructure | Not the PR's fault, so do not burn attempts. A flaky test is a root cause: plan an Issue to fix it. What needs a person (credentials, runner, login) is attention. Bump `attempt` once the cause is cleared. |
 | The goal itself is in doubt (contradicts the root, needs a contract or cross-repository change, a Spec tag) | Take your most recommended option that this chain can carry out; write the decision, the reason and the rejected options on the Issue. Only credentials or a person's action are attention. Plan everything else. |
-| Obsolete, duplicate, or already satisfied on main | Drop: remove it from the plan, close its open PR with a comment, close or re-home its Issues. |
+| Obsolete, duplicate, or already satisfied on main | Drop: remove it from the plan, leave its PR open (below), close or re-home its Issues. |
 | The PR already failed after one bump, for the same reason | Do not bump again: the cut is wrong. Re-sequence it (re-cut or reorder), or drop it from the plan with the reason on its Issue. |
+
+Never close a PR; only a person does. Prefer to continue on the same PR and branch. When you drop one that is open, comment on it: why it is dropped, which plan PR or Issue replaces it, what on the branch is worth keeping, and that closing it is the user's decision. Name every PR left open this way in the plan-put summary.
 
 ## 3. Worker questions
 
