@@ -229,6 +229,11 @@ class PersonalEndToEnd(unittest.TestCase):
         verify = sorted(self.ctx.rundir.glob("prs/*/ci/verify.json"))
         self.assertEqual(len(verify), 2)
         self.assertTrue(all(json.loads(v.read_text())["ok"] for v in verify))
+        for result in verify:
+            request = json.loads(result.with_name("request.json").read_text())
+            version = json.loads(result.with_name("pr-version.json").read_text())
+            self.assertEqual(version, {"repository": REPO, "number": request["PR"], "base_ref": "main",
+                                       "base_sha": request["BASE_SHA"], "head_sha": request["HEAD_SHA"]})
         main_log = git("--git-dir", str(self.remotes / f"{REPO}.git"), "log", "--format=%s", "main")
         self.assertEqual(main_log.splitlines()[:3], ["实现 impl:P2", "实现 impl:P1", "seed"])   # one commit per PR
         bare = str(self.remotes / f"{REPO}.git")

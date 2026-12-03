@@ -919,7 +919,8 @@ class Loop:
         if not commands:
             timeout = min(timeout, 10)
             commands = [f"/bin/sh {shlex.quote(str(self.rundir / 'local-ci.sh'))}"]
-        return {"BASE_SHA": pr.base_sha, "HEAD_SHA": pr.head_sha, "VERIFY": commands,
+        return {"SPEC_REPO": self.cfg.get("spec_repo") or p.repo, "PR": pr.number,
+                "BASE_SHA": pr.base_sha, "HEAD_SHA": pr.head_sha, "VERIFY": commands,
                 "VERIFY_TIMEOUT": timeout}
 
     def local_ci_result(self, p: PlanPR, pr: PullRequest) -> dict:
@@ -934,6 +935,15 @@ class Loop:
         request = self.local_ci_request(p, pr)
         directory = self.prdir(p.id) / "ci"
         directory.mkdir(parents=True, exist_ok=True)
+        current = self.ctx.forge.pull(p.repo, pr.number)
+        version = {"repository": p.repo, "number": current["number"], "base_ref": current["base"]["ref"],
+                   "base_sha": current["base"]["sha"], "head_sha": current["head"]["sha"]}
+        if (current["state"] != "open" or version["number"] != pr.number or version["base_ref"] != pr.base_branch
+                or version["base_sha"] != pr.base_sha or version["head_sha"] != pr.head_sha):
+            self.log(f"local CI {p.id}: PR changed before verification; retrying on the next tick")
+            return
+        if not self._write_json_atomic(directory / "pr-version.json", version):
+            return
         if not self._write_json_atomic(directory / "request.json", request):
             return
         if not profiles.verify_commands(self.cfg, p.repo):
