@@ -16,6 +16,8 @@ class RootMarkers(unittest.TestCase):
         self.assertIn("## 中文翻译", prompts._language({"language": "en+zh"}, "x"))
         self.assertIn("Simplified Chinese (x)", prompts._language({}, "x"))
         self.assertIn("Simplified Chinese (x)", prompts._language({"language": "fr"}, "x"))
+        self.assertIn("in English (x)", prompts._language({"language": "en"}, "x"))
+        self.assertNotIn("中文翻译", prompts._language({"language": "en"}, "x"))
 
     def test_fail_fast_reaches_every_role(self):
         source = (pathlib.Path(prompts.__file__)).read_text(encoding="utf-8")

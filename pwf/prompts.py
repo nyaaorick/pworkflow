@@ -24,6 +24,9 @@ _EN_ZH = ("Write everything a person will read on Gitea in English first, then a
           "only. This replaces every instruction below or in linked guidance that asks for Simplified Chinese only. "
           "Keep identifiers, commands, paths, SHAs, quoted logs and Gitea keywords such as `Closes #n` in their "
           "original form.")
+_EN = ("Write everything a person will read on Gitea in English ({what}). This replaces every instruction below or in "
+       "linked guidance that asks for Simplified Chinese. Keep identifiers, commands, paths, SHAs, quoted logs and Gitea "
+       "keywords such as `Closes #n` in their original form.")
 BILINGUAL = "en+zh"
 FAIL_FAST = ("Calculation Studio is in closed testing: there are no users. Consider no existing user, saved setting, "
              "saved data, older version or old caller, and no compatibility in either direction. Replace directly and "
@@ -40,7 +43,7 @@ _NO_ATTENTION = ("The user left every decision in this chain to you: `attention`
 
 def _language(ctx: Dict[str, Any], what: str) -> str:
     """The chain's language rule (the root marker `<!-- pwf:language lang=en+zh -->`); Simplified Chinese without one."""
-    return (_EN_ZH if ctx.get("language") == BILINGUAL else _ZH).format(what=what)
+    return {BILINGUAL: _EN_ZH, "en": _EN}.get(ctx.get("language"), _ZH).format(what=what)
 
 
 def _need(ctx: Dict[str, Any], keys: Sequence[str]) -> None:
