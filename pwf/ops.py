@@ -126,7 +126,23 @@ def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
     plan.basis = (basis or "").strip() or os.environ.get("PWF_SNAPSHOT_BASIS", "").strip() or snap.fingerprint
     plan.v = (snap.plan.v + 1) if snap.plan else 1
     ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow 计划更新。"))
+    prune_plans(ctx, snap)
     return plan
+
+
+def prune_plans(ctx: Ctx, snap: Snapshot) -> int:
+    """Strip the JSON of plans older than the one just replaced, so reading the root stays fast. The new plan is already
+    posted, so a failed edit only leaves an old comment long; the next plan-put tries again."""
+    plans = sorted((c for c in snap.root.comments
+                    if c.user == ctx.operator and markers.plan_from_comment(c.body) is not None), key=lambda c: c.id)
+    done = 0
+    for c in plans[:-1]:                    # the newest of them is the plan just replaced: kept whole
+        try:
+            ctx.forge.edit_comment(ctx.repo, c.id, markers.superseded_plan(c.body))
+            done += 1
+        except ForgeError as exc:
+            print(f"warning: old plan comment {c.id} not shortened: {exc}")
+    return done
 
 
 def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:

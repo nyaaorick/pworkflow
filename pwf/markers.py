@@ -95,6 +95,13 @@ def plan_comment(plan: Plan, summary: str) -> str:
     return f"{fmt('plan', v=plan.v)}\n{inert(summary).strip()}\n\n```json\n{plan.to_json()}\n```\n"
 
 
+def superseded_plan(body: str) -> str:
+    """A plan comment without its JSON block: marker and summary stay, Gitea keeps the edit history."""
+    head = (body or "").split("```json", 1)[0].rstrip()
+    return (f"{head}\n\n_Superseded: the full plan JSON was removed to keep this Issue small; see the edit history._ ／ "
+            "_已被后续计划取代，完整 JSON 已移除，见编辑历史。_\n")
+
+
 def plan_from_comment(body: str) -> Optional[Plan]:
     """The plan in a plan comment, or None when the comment is not one or its JSON is malformed."""
     if not any(k == "plan" for k, _ in parse(body)):
