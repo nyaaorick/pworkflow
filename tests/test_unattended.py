@@ -1,4 +1,5 @@
 """Root markers: chain language and attention off."""
+import pathlib
 import unittest
 from types import SimpleNamespace
 
@@ -15,6 +16,11 @@ class RootMarkers(unittest.TestCase):
         self.assertIn("## 中文翻译", prompts._language({"language": "en+zh"}, "x"))
         self.assertIn("Simplified Chinese (x)", prompts._language({}, "x"))
         self.assertIn("Simplified Chinese (x)", prompts._language({"language": "fr"}, "x"))
+
+    def test_fail_fast_reaches_every_role(self):
+        source = (pathlib.Path(prompts.__file__)).read_text(encoding="utf-8")
+        self.assertEqual(source.count('" " + FAIL_FAST'), 3)   # worker, reviewer and manager frames
+        self.assertIn("no compatibility in either direction", prompts.FAIL_FAST)
 
     def _ctx(self, body):
         calls = []
