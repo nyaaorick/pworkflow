@@ -217,9 +217,10 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         n = len(c.marks(pr, "repair", pr=p.id, attempt=a, kind=kind))
         candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head}, over=n >= limit)
 
-    if last is None or (last["verdict"] == "FAIL" and fails <= limit and last.get("sha") != head):
-        candidate(1, "review", "no decision for this head", {"sha": head})
-    elif last["verdict"] == "FAIL":
+    # One review per PR (user 2026-12-03): after a FAIL the repair's new head only needs green CI, not a second review.
+    if last is None:
+        candidate(1, "review", "no review of this PR yet", {"sha": head})
+    elif last["verdict"] == "FAIL" and last.get("sha") == head:
         candidate(0, "repair", "repair review", {"kind": "review", "sha": head}, over=fails > limit)
     elif pr.mergeable is False:
         repair("conflict")
