@@ -388,9 +388,10 @@ def size_ok(ctx: Ctx, pr_id: str, note: str = "") -> None:
 
 
 def grant(ctx: Ctx, pr_id: str, n: int) -> None:
-    """A person allows plan PR `pr_id` `n` more failed reviews and clears the attention it raised."""
+    """The user, or the escort acting for them, allows plan PR `pr_id` `n` more failed reviews and clears the attention
+    it raised."""
     if os.environ.get("PWF_SNAPSHOT_BASIS"):                  # set for manager sessions only
-        raise SystemExit("pwf grant: only a person grants more failed reviews")
+        raise SystemExit("pwf grant: only the user or the escort grants more failed reviews, never the manager")
     if n < 1:
         raise SystemExit("pwf grant: N must be at least 1")
     plan = chain.latest_plan([chain.comment_from(c) for c in ctx.forge.comments(ctx.repo, ctx.root)], ctx.operator)

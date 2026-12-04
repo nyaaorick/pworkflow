@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
-EXPECTED = ("pwf-plan", "pwf-retro", "pwf-triage")
+EXPECTED = ("pwf-escort", "pwf-plan", "pwf-retro", "pwf-triage")
 MAX_LINES = 120
 
 
@@ -28,7 +28,7 @@ class SkillsTest(unittest.TestCase):
     def skills(self):
         return sorted(p for p in SKILLS.iterdir() if p.is_dir())
 
-    def test_the_three_skills_exist(self):
+    def test_the_four_skills_exist(self):
         self.assertLessEqual(set(EXPECTED), {p.name for p in self.skills()})
 
     def test_each_skill_file(self):
@@ -45,7 +45,7 @@ class SkillsTest(unittest.TestCase):
                 self.assertLess(lines, MAX_LINES, f"{lines} lines")
 
     def test_no_skill_tells_the_manager_to_close_a_pr(self):
-        for name in ("pwf-plan", "pwf-triage"):
+        for name in ("pwf-escort", "pwf-plan", "pwf-triage"):
             text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("Never close a PR; only a person does.", text)
             self.assertNotRegex(text, r"close (it|its open PR) with a comment")

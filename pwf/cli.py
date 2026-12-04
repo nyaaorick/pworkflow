@@ -59,7 +59,7 @@ def parser() -> argparse.ArgumentParser:
     say = sub.add_parser("say", help="user insertion: a /pwf comment on the chain root")
     say.add_argument("ref")
     say.add_argument("text")
-    grant = sub.add_parser("grant", help="allow a plan PR more failed reviews (a person's decision)")
+    grant = sub.add_parser("grant", help="allow a plan PR more failed reviews (the user's or the escort's decision, never the manager's)")
     grant.add_argument("ref")
     grant.add_argument("pr", help="plan PR id, such as P3")
     grant.add_argument("n", type=int, help="how many more failed reviews")

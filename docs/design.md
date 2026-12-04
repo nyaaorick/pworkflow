@@ -84,9 +84,22 @@ Gitea events ────┘        ↑                                         
 | Manager | One AI session per chain at a time, woken by events; the only writer of the plan | Gitea state and events, user insertions, memory | Gitea: plan, Issue re-cuts, dependencies, labels, comments; control commands to the loop (pause, resume, stop a session) |
 | Loop | Deterministic reconciler: each tick reads Gitea, derives each Issue's and PR's state, starts the next step if none runs | Gitea, manager controls | Session starts and stops; privileged writes |
 | Workers | Implementer and reviewer sessions on any CLI, using the Spec skills | Issue, comments, plan, memory | Code, commits, ordinary Gitea writes (implementation order on the Issue, opening the PR) |
+| Escort | The agent the user talks to (Claude Code, a cmux terminal), outside the loop; it starts the run and wakes on a schedule | The user, `pwf status`, the run log and alerts, the forge | Starting and restarting the loop, root labels and markers, `pwf say`, `pwf grant`, the environment; fixes to pworkflow through PRs |
 
 Privileged writes (publishing the review conclusion, bot approval, merge, closing Issues) happen only in the loop, through
 one function. A shadow-mode switch turns that function into "record, do not send" for dry runs against real Gitea.
+
+### The escort (user 2026-12-04)
+
+The escort is the agent the user talks to directly, usually Claude Code or another agent in a cmux terminal, and the
+only role that reads the user. It sits outside pworkflow: pworkflow never starts it; it starts pworkflow on the user's
+instruction and holds the chain as its goal until the root closes (Claude Code `/goal`). It sets a recurring wake-up (a
+cron job; Claude Code `/loop`) and on each one reads `pwf status`, the run log, the alerts and the forge, and clears
+what stops the chain: `pwf/attention`, stalls, deadlocks in the plan, a dead loop or session, a broken environment. It
+steers through pworkflow, never around it: the manager re-plans on its `pwf say`, workers write the chain's code, the
+loop merges, and nobody closes a PR. Acting for the user, it may `pwf grant` and fix the environment. When the cause
+is pworkflow itself it fixes pworkflow: a test that fails first, a PR into pworkflow's GitHub main, then each machine
+pulls and restarts its chain services. Procedure: `skills/pwf-escort/SKILL.md`.
 
 ### Instances
 
@@ -411,7 +424,7 @@ deduplicated local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.
 
 | # | Situation | Handling | |
 |---|---|---|---|
-| 66 | An attention item stays unanswered | Other work continues; one notification, no reminders | ◐ |
+| 66 | An attention item stays unanswered | Other work continues; one notification, no reminders. The escort reads it on its next wake-up and resolves it or asks the user | ◐ |
 | 67 | An answer is ambiguous | Ask once more | ◐ |
 
 ## 18. Settled questions (2026-11-24)
