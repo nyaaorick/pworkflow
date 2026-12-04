@@ -235,7 +235,8 @@ def implementer(ctx: Dict[str, Any]) -> str:
     """First implementation of a plan PR."""
     frame = _worker_frame(ctx, "You are the implementer for")
     task = ("# Task\nYour task: deliver the Issues above on the branch, in the worktree. Read the Issues, the "
-            "plan and the lessons first, then follow start-task. " + CLEAN_HISTORY)
+            "plan and the lessons first" + ("." if _github(ctx) else ", then follow start-task.")   # no start-task on GitHub
+            + " " + CLEAN_HISTORY)
     deliverable = (f"# Deliverable\nLast step: write {ctx['rundir']}/pr.md.\n"
                    "- Line 1: the PR title, plain text, in the chain's language.\n"
                    "- The rest: the PR body, in the chain's language, following the repository's pull request "

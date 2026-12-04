@@ -151,6 +151,11 @@ class ImplementerTest(Base):
         self.assertAll(self.text, "Line 1", "title", "Related issues", "Changes", "Verification", ".gitea/",
                        "pull request template", "one `Closes #n` line per Issue")
 
+    def test_start_task_only_where_the_spec_has_it(self):
+        """Company Spec ships the start-task skill; a personal (GitHub) chain has none to follow."""
+        self.assertIn("then follow start-task", self.text)
+        self.assertNotIn("start-task", prompts.implementer({**make_ctx(), "platform": "github", "spec_guidance": []}))
+
     def test_cross_repo_remote_issue_ref_uses_full_form(self):
         ctx = make_ctx()
         ctx["issues"][1]["ref"] = "CalcStudio/Server#9"
