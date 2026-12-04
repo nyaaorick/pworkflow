@@ -167,6 +167,10 @@ class ImplementerTest(Base):
     def test_question_md_stops_without_pr_md(self):
         self.assertAll(self.text, "question.md", "stop without writing pr.md", "path", "decide")
 
+    def test_question_md_also_for_a_review_against_scope_or_an_undone_repair(self):
+        """A worker hands these to the manager instead of repairing in a loop."""
+        self.assertAll(self.text, "contradicts the accepted scope", "undoes a verified repair", "decision needed")
+
     def test_commits_by_path_and_resumes(self):
         self.assertAll(self.text, "Commit by path", "earlier session")
 

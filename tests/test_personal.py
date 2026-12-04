@@ -493,6 +493,8 @@ class PersonalEndToEnd(unittest.TestCase):
         self.assertEqual(repair["previous_head"], first["sha"])
         self.assertIn("Invalid return in the changed caller.", repair["findings"])
         self.assertIn("Fixed the invalid return", repair["worker_reply"])
+        asked = [q.read_text() for q in self.loop.prdir("P1").glob("question*")]   # the manager is asked why
+        self.assertTrue(any(f"has the same tree as failed head {first['sha']}" in text for text in asked), asked)
 
     def test_failed_local_ci_repairs_from_the_command_output_without_a_second_review(self) -> None:
         repo = self.cfg["profiles"]["personal"]["repos"][REPO]
