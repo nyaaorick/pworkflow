@@ -219,6 +219,20 @@ class SpawnPollTests(Base):
         self.assertIn(f"cwd:{self.cwd}", tail)
         self.assertIn("hello-env", tail)
 
+    def test_long_prompt_is_passed_as_a_file(self) -> None:
+        """Linux refuses one argument over 128 KiB: a longer prompt is named by its file, so the session still starts."""
+        s = self.make()
+        s.clis["inline"] = {"argv": [str(_BIN / "fakecli"), "--model", "{model}", "-p", "{prompt}"]}
+        text = "経験" * 25_000                                     # 150,000 bytes, 50,000 characters
+        sess = self.spawn(s, cli="inline", prompt=text)
+        _, code, _ = self.poll_until(s)[0]
+        self.assertEqual(code, 0)
+        prompt = Path(sess.log).with_suffix(".prompt")
+        self.assertEqual(prompt.read_text(encoding="utf-8"), text)
+        args = Path(sess.log).read_text(encoding="utf-8").split("\nprompt:", 1)[0]
+        self.assertIn(str(prompt.resolve()), args)
+        self.assertNotIn("経験", args)
+
     def test_prompt_token_passes_the_prompt_as_an_argument(self) -> None:
         s = self.make()
         s.clis["inline"] = {"argv": [str(_BIN / "fakecli"), "--model", "{model}", "-p", "{prompt}"]}

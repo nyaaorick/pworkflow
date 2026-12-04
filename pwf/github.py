@@ -244,6 +244,9 @@ class GitHub:
     def comment(self, repo: str, n: int, body: str) -> Dict[str, Any]:
         return self.request("POST", f"/repos/{repo}/issues/{n}/comments", {"body": body})
 
+    def edit_comment(self, repo: str, comment_id: int, body: str) -> Dict[str, Any]:
+        return self.request("PATCH", f"/repos/{repo}/issues/comments/{comment_id}", {"body": body})
+
     def delete_comment(self, repo: str, comment_id: int) -> None:
         self.request("DELETE", f"/repos/{repo}/issues/comments/{comment_id}", ok404=True)
 

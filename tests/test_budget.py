@@ -119,8 +119,12 @@ class Budget(unittest.TestCase):
         self.assertEqual(kinds(one([fail(1)], carried=99, policy=Policy(max_failed_reviews=0))), ["repair"])
 
     def test_a_commit_pushed_after_the_stop_is_still_reviewed_and_a_pass_still_merges(self):
-        self.assertEqual(kinds(one([fail(1, sha=OLD)], carried=9)), ["review"])
-        self.assertEqual(kinds(one([rev(1, "PASS")], carried=9)), ["merge"])
+        again = Policy(one_review=False)
+        self.assertEqual(kinds(one([fail(1, sha=OLD)], carried=9, policy=again)), ["review"])
+        self.assertEqual(kinds(one([rev(1, "PASS")], carried=9, policy=again)), ["merge"])
+
+    def test_with_one_review_a_commit_pushed_after_the_stop_merges_on_green_ci(self):
+        self.assertEqual(kinds(one([fail(1, sha=OLD)], carried=9)), ["merge"])
 
     def test_attention_already_raised_holds_the_pr_quietly(self):
         held = {1: child(1, labels=("pwf/managed", "pwf/attention"))}
@@ -154,6 +158,12 @@ class FakeForge:
 
     def comments(self, repo, n):
         return self.root if n == 100 else self.pr_comments.get(n, [])
+
+    def edit_comment(self, repo, cid, body):
+        for c in [*self.root, *(c for cs in self.pr_comments.values() for c in cs)]:
+            if c["id"] == cid:
+                c["body"] = body
+        return {"id": cid}
 
     def issue(self, repo, n):
         return {"number": n, "title": "t", "body": "", "state": "open", "comments": len(self.root),

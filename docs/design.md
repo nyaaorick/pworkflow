@@ -144,7 +144,7 @@ carry the facts Gitea has no field for.
 ```
 blocked → ready → implementing → PR open → reviewing ─pass / conditional pass→ waiting for CI ─green→ merged → retrospective → Issue closed
                                     ↑          │        └ conditional pass: the reviewer opens one Issue per condition → the manager re-plans
-                                    ↑          └fail→ repair (≤ 2 rounds) → review again
+                                    ↑          └fail→ repair → company: waiting for CI (no second review, user 2026-12-03); personal: review again
                                     └──── conflict or red CI → repair (no new review, Spec v2.18i) ←─┘
               a choice → the manager takes its recommended option and records it; only a person's action → attention
 ```
@@ -175,7 +175,8 @@ through the normal flow. The user is notified, not asked.
   and the loop opens one Issue per condition (plan D3),
   in the chain's language, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
   review never opens it twice. Those new Issues wake the manager, which re-plans and adds PRs. **Fail**: acceptance
-  `unmet` or a blocker; the PR goes back for repair.
+  `unmet` or a blocker; the PR goes back for repair. Company (`one_review`, user 2026-12-03): the repaired head is not
+  reviewed again, it merges on green CI. Personal: the repaired head is reviewed again.
 - PR size (user 2026-12-03, `size.py`): plans aim for 800 to 1,200 changed lines without tests, documentation, lock and
   generated files (`policy.pr_lines_min`, `pr_lines_max`); small Issues of one module share a PR. Estimates (`lines`)
   and real sizes are advice and a record (`run/<chain>/sizes.json`), never a gate. Above `pr_lines_oversize` (2,400) the
@@ -194,7 +195,7 @@ through the normal flow. The user is notified, not asked.
   split changed (`scope` in the review marker) or the environment stopped that review.
 - Each PR is reviewed once; later heads keep the decision once the required CI passes (Spec v2.18i). Findings found
   after the decision become new Issues. A change to the Issue's scope needs a new review.
-- Merge: CI green on the head and a passing decision → `gitea.py bot-review <o/r> <n> --sha <head> --merge`
+- Merge: CI green on the head and the PR reviewed (a FAIL counts once it is repaired on a newer head) → `gitea.py bot-review <o/r> <n> --sha <head> --merge`
   (shijunyao-bot approves, the PR merges at once). Then verify the merge reached the destination and close the Issue
   after its last PR lands.
 
@@ -357,7 +358,7 @@ deduplicated local alert log entry (`notified.json` + stdout; Feishu / `lead_dm.
 |---|---|---|---|
 | 36 | Pass, conditional pass or fail | §10 | ✓ |
 | 37 | The reviewer dies or its report fails `conclude` | A fresh reviewer session; after two, triage | ◐ |
-| 38 | Two failed reviews | Triage (§8) | ✓ |
+| 38 | A failed review whose repair sessions fail twice | Triage (§8) | ✓ |
 | 39 | The review shows the Issue's scope must change | The manager changes the scope; a new review (§10) | ✓ |
 
 ### CI and merge

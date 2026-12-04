@@ -296,6 +296,7 @@ class Policy:
     require_ci: bool = True               # CI must be green before a merge (personal: per repository, default off)
     auto_merge: bool = True               # pworkflow may merge (personal: only repositories allowed in config)
     local_ci: bool = False                # personal: run local CI for the current merge candidate
+    one_review: bool = True               # a repaired head after a FAIL merges on green CI, no second review (personal: off)
 
 
 @dataclass

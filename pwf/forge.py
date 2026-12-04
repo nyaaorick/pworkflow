@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,8 +57,11 @@ def repo_of(issue_json: Dict[str, Any], default: str) -> str:
     return (issue_json.get("repository") or {}).get("full_name") or default
 
 
+_READ_RETRIES = 2          # extra tries of a GET after a transport failure (a slow or dropped link)
+
+
 class Forge:
-    def __init__(self, base_url: str, token: str, transport: Optional[Transport] = None, timeout: float = 30) -> None:
+    def __init__(self, base_url: str, token: str, transport: Optional[Transport] = None, timeout: float = 120) -> None:
         self.api = base_url.rstrip("/") + "/api/v1"
         self.timeout = timeout
         self._token = token
@@ -74,7 +78,14 @@ class Forge:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        status, raw = self._transport(method, url, headers, data, self.timeout)
+        for attempt in range(1 + (_READ_RETRIES if method == "GET" else 0)):   # a write is never sent twice
+            try:
+                status, raw = self._transport(method, url, headers, data, self.timeout)
+                break
+            except ForgeError as exc:
+                if exc.status or method != "GET" or attempt == _READ_RETRIES:
+                    raise
+                time.sleep(2 * (attempt + 1))
         text = raw.decode("utf-8", "replace") if raw else ""
         if self._token:
             text = text.replace(self._token, "***")
@@ -153,6 +164,9 @@ class Forge:
         ids = self.ensure_labels(repo, labels)
         return self.request("POST", f"/repos/{repo}/issues",
                             {"title": title, "body": body, "labels": [ids[n] for n in labels]})
+
+    def edit_comment(self, repo: str, comment_id: int, body: str) -> Dict[str, Any]:
+        return self.request("PATCH", f"/repos/{repo}/issues/comments/{comment_id}", {"body": body})
 
     def edit_issue(self, repo: str, n: int, **fields: Any) -> Dict[str, Any]:
         return self.request("PATCH", f"/repos/{repo}/issues/{n}", fields)
@@ -238,6 +252,10 @@ class Forge:
 
     def combined_status(self, repo: str, sha: str) -> Dict[str, Any]:
         return self.request("GET", f"/repos/{repo}/commits/{sha}/status")
+
+    def actions_run(self, repo: str, run_id: int) -> Dict[str, Any]:
+        """Metadata for one Actions workflow run (path, head_branch, event, status, conclusion)."""
+        return self.request("GET", f"/repos/{repo}/actions/runs/{run_id}")
 
     def run_jobs(self, repo: str, run_id: int) -> List[Dict[str, Any]]:
         """Jobs (with their steps) belonging to an Actions workflow run."""

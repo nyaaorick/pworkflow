@@ -53,6 +53,13 @@ class Basics(unittest.TestCase):
         self.gh.edit_issue(REPO, n, title="new")
         self.assertEqual(self.gh.issue(REPO, n)["title"], "new")
 
+    def test_edit_comment_replaces_its_body(self) -> None:
+        """ops.prune_plans cuts old plan comments on GitHub too."""
+        n = self.fake.add_issue(REPO, "t")["number"]
+        cid = self.gh.comment(REPO, n, "long plan")["id"]
+        self.gh.edit_comment(REPO, cid, "cut plan")
+        self.assertEqual([c["body"] for c in self.gh.comments(REPO, n)], ["cut plan"])
+
     def test_pagination_reads_every_page(self) -> None:
         n = self.fake.add_issue(REPO, "t")["number"]
         for i in range(230):

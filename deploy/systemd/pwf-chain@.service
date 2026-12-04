@@ -1,0 +1,24 @@
+# One chain as a user service (Linux). Instance name: systemd-escape 'OWNER/REPO#N'.
+#   cp deploy/systemd/pwf-chain@.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user enable --now "pwf-chain@$(systemd-escape 'OWNER/REPO#N').service"
+# The account needs `loginctl enable-linger`. A closed root exits 0 and is not restarted; a crash is. KillMode=process
+# keeps running worker sessions alive across a restart; the new instance finds them in run/<chain>/sessions.json.
+[Unit]
+Description=pworkflow chain %I
+Wants=network-online.target
+After=network-online.target gitea-tunnel.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/developer/pworkflow
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+ExecStart=/usr/bin/python3 -m pwf run %I
+Restart=on-failure
+RestartSec=30
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

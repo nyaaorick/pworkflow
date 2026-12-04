@@ -313,10 +313,12 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
         repair("conflict")
         return
 
-    if last is None or (last["verdict"] == "FAIL" and fails <= limit and last.get("sha") != head):
+    # one_review (company, user 2026-12-03): after a FAIL the repaired head needs green CI, not a second review
+    repaired = last is not None and last["verdict"] == "FAIL" and last.get("sha") != head
+    if last is None or (repaired and not pol.one_review and fails <= limit):
         candidate(1, "review", "no decision for this head", {"sha": head})
         return
-    elif last["verdict"] == "FAIL":
+    elif last["verdict"] == "FAIL" and not (repaired and pol.one_review):
         candidate(0, "repair", "repair review", {"kind": "review", "sha": head}, over=fails > limit)
         return
     if pr.mergeable is False:

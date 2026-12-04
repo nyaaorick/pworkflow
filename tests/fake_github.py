@@ -219,6 +219,11 @@ class FakeGitHub:
             if method == "POST":
                 return 201, self.comment_as(repo, n, self.login, body["body"])
             return 200, list(r["comments"].get(n, []))
+        if (x := hit(r"/issues/comments/(\d+)")) and method == "PATCH":
+            for c in (c for lst in r["comments"].values() for c in lst if c["id"] == int(x.group(1))):
+                c["body"] = body["body"]
+                return 200, c
+            return 404, {"message": "Not Found"}
         if (x := hit(r"/issues/comments/(\d+)")) and method == "DELETE":
             for lst in r["comments"].values():
                 lst[:] = [c for c in lst if c["id"] != int(x.group(1))]

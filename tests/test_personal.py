@@ -619,7 +619,7 @@ class PersonalEndToEnd(unittest.TestCase):
 class MergeGates(unittest.TestCase):
     """`state.decide` with the personal Policy: persistent decisions, candidate CI, the platform's rules."""
 
-    PERSONAL = Policy(require_ci=False, auto_merge=True, local_ci=True)
+    PERSONAL = Policy(require_ci=False, auto_merge=True, local_ci=True, one_review=False)   # as profiles.policy sets it
 
     @staticmethod
     def claimed(pr):

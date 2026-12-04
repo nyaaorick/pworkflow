@@ -432,19 +432,22 @@ class OpenPr(unittest.TestCase):
         (act,) = self.run_pr(comments=[rev(1, "FAIL")])
         self.assertEqual((act.kind, act.data), ("repair", {"kind": "review", "sha": HEAD}))
 
-    def test_fail_on_an_old_head_is_reviewed_again(self):
-        (act,) = self.run_pr(comments=[rev(1, "FAIL", sha=OLD)])
-        self.assertEqual((act.kind, act.data), ("review", {"sha": HEAD}))
+    def test_repaired_head_after_a_fail_merges_on_green_ci_without_a_second_review(self):
+        for count in (1, 2, 3):
+            (act,) = self.run_pr(comments=[rev(i, "FAIL", sha=OLD) for i in range(1, count + 1)])
+            self.assertEqual((act.kind, act.data), ("merge", {"sha": HEAD}))
 
-    def test_second_fail_is_still_repaired_third_goes_to_triage(self):
+    def test_repaired_head_after_a_fail_still_needs_green_ci(self):
+        failed = rev(1, "FAIL", sha=OLD)
+        self.assertEqual(self.run_pr(ci_state="pending", comments=[failed]), [])
+        (act,) = self.run_pr(ci_state="failure", comments=[failed])
+        self.assertEqual((act.kind, act.data["kind"]), ("repair", "ci"))
+
+    def test_third_fail_on_the_current_head_goes_to_triage(self):
         two = self.run_pr(comments=[rev(1, "FAIL", sha=OLD), rev(2, "FAIL")])
         self.assertEqual(kinds(two), ["repair"])
         three = self.run_pr(comments=[rev(1, "FAIL", sha=OLD), rev(2, "FAIL", sha=OLD), rev(3, "FAIL")])
         self.assertEqual(kinds(three), ["manager"])
-        self.assertEqual(events(three), ["triage:P1"])
-
-    def test_triage_beats_a_fail_on_an_old_head(self):
-        three = self.run_pr(comments=[rev(i, "FAIL", sha=OLD) for i in (1, 2, 3)])
         self.assertEqual(events(three), ["triage:P1"])
 
     def test_fails_of_an_earlier_attempt_do_not_count(self):

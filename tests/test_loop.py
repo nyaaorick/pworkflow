@@ -107,6 +107,13 @@ class FakeForge:
         for lst in self.notes.values():
             lst[:] = [c for c in lst if c["id"] != cid]
 
+    def edit_comment(self, repo, cid, body):
+        for lst in self.notes.values():
+            for c in lst:
+                if c["id"] == cid:
+                    c["body"] = body
+        return {"id": cid}
+
     def dependencies(self, repo, n): return [self.items[d] for d in self.deps.get(n, [])]
 
     def add_dependency(self, repo, n, dep_repo, dep_n):

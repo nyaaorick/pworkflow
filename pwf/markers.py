@@ -1,7 +1,9 @@
 """Hidden markers that carry facts Gitea has no field for: `<!-- pwf:KIND k=v k=v -->`.
 
 Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator,
-grant (on the root: a person adds failed reviews to a PR's budget), sized (on the PR: the manager accepts its size), language (in the chain root's body, `lang=en`; prompts.chain_language).
+grant (on the root: a person adds failed reviews to a PR's budget), sized (on the PR: the manager accepts its size).
+In the chain root's body: language (`lang=en`, `zh` or `en+zh`; prompts.chain_language) and attention (`mode=off`: the
+manager may not hand decisions to the user; no_attention).
 Only comments written by the operator login count; others may forge markers (state/chain filter by author).
 """
 from __future__ import annotations
@@ -9,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from .model import Comment, Plan
+from .model import Comment, Plan, PlanPR
 
 _MARK = re.compile(r"<!--\s*pwf:([a-z][a-z-]*)((?:\s+[A-Za-z_]+=[^\s<>]*)*)\s*-->")
 _FIELD = re.compile(r"([A-Za-z_]+)=([^\s<>]*)")
@@ -102,6 +104,24 @@ def plan_comment(plan: Plan, summary: str) -> str:
     return f"{fmt('plan', v=plan.v)}\n{inert(summary).strip()}\n\n```json\n{plan.to_json()}\n```\n"
 
 
+_SUPERSEDED = ("_Superseded: cut to each PR's lineage to keep this Issue small; the full plan is in the edit history._ ／ "
+               "_已被后续计划取代：只保留各 PR 的来历，完整计划见编辑历史。_")
+
+
+def superseded_plan(body: str) -> str:
+    """An old plan comment cut to what later plans still read (ops._stamp_carried): each PR's id, repository, Issues,
+    branch, title, `replaces` and `carried`, and the plan's `retired`. Marker and summary stay; the forge keeps the edit
+    history. Cutting a cut comment changes nothing; a comment that holds no plan comes back as it is."""
+    plan = plan_from_comment(body)
+    if plan is None:
+        return body
+    head = body.split("```json", 1)[0].rstrip().split("\n\n" + _SUPERSEDED, 1)[0]
+    lineage = Plan(prs=[PlanPR(id=p.id, repo=p.repo, issues=p.issues, branch=p.branch, title=p.title,
+                               replaces=p.replaces, carried=p.carried) for p in plan.prs],
+                   parallel=plan.parallel, basis=plan.basis, v=plan.v, retired=plan.retired)
+    return f"{head}\n\n{_SUPERSEDED}\n\n```json\n{lineage.to_json()}\n```\n"
+
+
 def plan_from_comment(body: str) -> Optional[Plan]:
     """The plan in a plan comment, or None when the comment is not one or its JSON is malformed."""
     if not any(k == "plan" for k, _ in parse(body)):
@@ -113,3 +133,8 @@ def plan_from_comment(body: str) -> Optional[Plan]:
         return Plan.from_json(block.group(1))
     except ValueError:
         return None
+
+
+def no_attention(body: str) -> bool:
+    """`<!-- pwf:attention mode=off -->` on the root: the manager may not hand a decision to the user."""
+    return any(kind == "attention" and fields.get("mode") == "off" for kind, fields in parse(body))

@@ -170,7 +170,7 @@ class Loop:
         self.priv = priv or Privileged(ctx.forge, self.cfg, self.rundir, ctx.shadow)
         self._disk_free = disk_free
         self.cache: dict = {}
-        self.language = prompts.DEFAULT_LANGUAGE         # the chain's language, from the root (prompts.chain_language)
+        self.language = self.default_language()          # the chain's language, from the root (prompts.chain_language)
         self.down_since = 0.0
         self.labels_ok = False
         self.spec_sha, self.spec_tree = "", Path()
@@ -313,8 +313,12 @@ class Loop:
 
     def snapshot(self, now: float) -> Snapshot:
         snap = chain.read_snapshot(self.ctx.forge, self.ctx.chain, self.ctx.operator, now, self.cache)
-        self.language = prompts.chain_language(snap.root.body)
+        self.language = prompts.chain_language(snap.root.body, self.default_language())
         return snap
+
+    def default_language(self) -> str:
+        """A root without a language marker: company chains write Simplified Chinese, personal ones English."""
+        return prompts.DEFAULT_LANGUAGE if self.ctx.platform == "github" else prompts.CHINESE
 
     def bind(self) -> None:
         """Record the profile this chain runs under; later commands on it use that profile (profiles.resolve)."""
@@ -651,6 +655,7 @@ class Loop:
         dump["sizes"] = self.record_sizes(snap)
         snap_path.write_text(json.dumps(dump, ensure_ascii=False, indent=1))
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
+               "no_attention": markers.no_attention(snap.root.body),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
                "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA,
                "pr_lines": (self.policy.pr_lines_min, self.policy.pr_lines_max, self.policy.pr_lines_oversize), **self.platform_ctx(self.spec_tree)}
@@ -1029,8 +1034,9 @@ class Loop:
 
     def platform_ctx(self, spec_tree: Path) -> dict:
         """What the prompts need to know about the profile's platform and Spec."""
+        common = {"language": self.language, "one_review": self.policy.one_review}
         if self.ctx.platform != "github":
-            return {"platform": "gitea", "language": self.language}
+            return {"platform": "gitea", "fail_fast": True, **common}   # Calculation Studio: no users (prompts.FAIL_FAST)
         folder = self.cfg.get("spec_dir") or ""
         if folder and str(spec_tree) not in ("", "."):
             folder = reviewflow.spec_folder(spec_tree, folder)
@@ -1040,7 +1046,7 @@ class Loop:
         except OSError:
             guidance = []
         return {"platform": "github", "spec_repo": self.cfg["spec_repo"], "spec_dir": folder,
-                "spec_guidance": guidance, "language": self.language}
+                "spec_guidance": guidance, **common}
 
     def claim(self, p: PlanPR, numbers: List[int]) -> bool:
         """Take these chain Issues for plan PR `p` under the latest Spec (intake.py). False: start nothing."""

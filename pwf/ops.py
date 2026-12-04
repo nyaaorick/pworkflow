@@ -310,7 +310,27 @@ def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
     _stamp_carried(ctx, plan, current, root.comments)
     plan.v = current.v + 1 if current else 1
     ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow plan updated."))
+    prune_plans(ctx, root.comments)
     return plan
+
+
+def prune_plans(ctx: Ctx, comments: List[Any]) -> int:
+    """Cut plans older than the one just replaced to their lineage (markers.superseded_plan), so reading the root stays
+    fast on a slow link. The new plan is already posted, so a failed edit only leaves an old comment long; the next
+    plan-put tries again."""
+    plans = sorted((c for c in comments
+                    if c.user == ctx.operator and markers.plan_from_comment(c.body) is not None), key=lambda c: c.id)
+    done = 0
+    for c in plans[:-1]:                    # the newest of them is the plan just replaced: kept whole
+        cut = markers.superseded_plan(c.body)
+        if cut == c.body:
+            continue                        # already cut
+        try:
+            ctx.forge.edit_comment(ctx.repo, c.id, cut)
+            done += 1
+        except ForgeError as exc:
+            print(f"warning: old plan comment {c.id} not shortened: {exc}")
+    return done
 
 
 def _spent(ctx: Ctx, p: PlanPR, root_comments: List[Any]) -> int:
@@ -386,6 +406,15 @@ def grant(ctx: Ctx, pr_id: str, n: int) -> None:
 
 def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:
     ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('ack', id=comment_id)}\n{note or 'Acknowledged.'}\n")
+
+
+def manager_attention(ctx: Ctx, n: int, text: str) -> None:
+    """The manager's command. A root with `<!-- pwf:attention mode=off -->` refuses it; the loop's own stop does not."""
+    if markers.no_attention(str(ctx.forge.issue(ctx.repo, ctx.root).get("body") or "")):
+        raise SystemExit("attention is off for this chain: decide, record why on the Issue and go on. If a person is "
+                         "needed, write what is missing on the Issue, keep it open, put its plan PR on hold and "
+                         "finish everything else.")
+    attention(ctx, n, text)
 
 
 def attention(ctx: Ctx, n: int, text: str, notifier: Optional[Notifier] = None) -> None:

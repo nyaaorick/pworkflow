@@ -194,7 +194,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif cmd == "child-add":
         ops.child_add(ctx, args.number)
     elif cmd == "attention":
-        ops.attention(ctx, args.number, args.text)
+        ops.manager_attention(ctx, args.number, args.text)
     elif cmd == "size-ok":
         ops.size_ok(ctx, args.pr_id, args.note)
     elif cmd == "retro-done":
