@@ -2,7 +2,8 @@
 
 Order of the output: stop_all / stop, manager events (manager, attention, notify), the actions that need no worker
 slot in plan order, then slot candidates (every repair, every review, every start_impl) while slots remain.
-Only markers written by `snap.operator` count; only markers of the PR's current attempt count toward limits.
+Only markers written by `snap.operator` count. Repair limits count the PR's current attempt; the failure budget
+(budget.py) counts every attempt and the PRs it replaces, and stops the PR for the user.
 
 Intake (intake.py): a plan PR whose Issues are not all claimed starts only while the root is not paused and every
 open blocker of those Issues is delivered by the same PR; its start_impl carries the Issues to claim. `pwf/pause`
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
-from . import intake, markers
+from . import budget, intake, markers
 from .model import Action, Issue, LocalFacts, PlanPR, Policy, PullRequest, Session, Snapshot, failure_key
 
 
@@ -25,6 +26,8 @@ class _Ctx:
         self.cands: List[Tuple[int, Action]] = []       # (0 repair | 1 review, action)
         self.starts: List[Tuple[PlanPR, List[int]]] = []  # start candidates and the Issues they must claim first
         self.triage: List[PlanPR] = []                  # plan PRs over their limits
+        self.oversize: List[PlanPR] = []                # far larger than planned, to be judged before the first review
+        self.held: List[Tuple[PlanPR, List[int]]] = []  # start candidates that wait for the rest of the plan
         repo = snap.root.repo
         self.chain_refs = {f"{repo}#{n}".lower() for n in snap.children}
         self.skipped = [f"{repo}#{n}" for n, i in snap.children.items() if i.has("pwf/skip")]   # blockers met
@@ -67,6 +70,16 @@ class _Ctx:
 
     def to_claim(self, p: PlanPR) -> List[int]:
         return [i.number for i in self.issues(p) if not self.finished(i) and self.claim_state(i) in intake.NEEDS_CLAIM]
+
+    def spent(self, p: PlanPR, reviews: List[Dict[str, str]]) -> int:
+        return budget.spent(p, reviews, budget.granted(self.snap.root.comments, self.snap.operator, p.id))
+
+    def over_budget(self, p: PlanPR, reviews: List[Dict[str, str]]) -> bool:
+        return 0 < self.policy.max_failed_reviews <= self.spent(p, reviews)
+
+    def stop_for_user(self, p: PlanPR, reason: str, text: str) -> None:
+        issue = next((i.number for i in self.issues(p) if not self.finished(i)), p.issues[0])
+        self.plain.append(Action("attention", p.id, reason, {"issue": issue, "text": text}))
 
     def failed(self, p: PlanPR, roles: Tuple[str, ...]) -> bool:
         return any(self.local.failures.get(failure_key(r, p.id, p.attempt), 0) >= self.policy.max_session_failures
@@ -146,6 +159,7 @@ def _manager(c: _Ctx) -> List[Action]:
             ev.append(f"retro:{p.id}")
     ev += [f"insertion:{cid}" for cid in _insertions(c)]
     ev += [f"triage:{p.id}" for p in c.triage]
+    ev += [f"oversize:{p.id}" for p in c.oversize]
     ev += [f"question:{pid}" for pid in c.local.questions]
     fixing = any(q.main_fix and not c.done(q) for q in c.plan.prs) if c.plan else False
     if c.snap.main_red_after_ours and c.policy.require_ci and not fixing:   # quiet while a fix is in flight
@@ -216,8 +230,10 @@ def _per_pr(c: _Ctx, p: PlanPR) -> None:
             c.triage.append(p)
         elif all(c.after_done(d) for d in p.after):
             claim = c.to_claim(p)
-            if _claims_ready(c, p, claim):
-                c.starts.append((p, claim))
+            if c.over_budget(p, []):
+                _stop_over_budget(c, p, None, [])
+            elif _claims_ready(c, p, claim):
+                (c.held if p.hold else c.starts).append((p, claim))
     else:
         claim = c.to_claim(p) if c.policy.local_ci else []
         if claim:
@@ -242,18 +258,32 @@ def _claims_ready(c: _Ctx, p: PlanPR, claim: List[int]) -> bool:
     return not unmet
 
 
+def _stop_over_budget(c: _Ctx, p: PlanPR, pr: Optional[PullRequest], reviews: List[Dict[str, str]]) -> None:
+    n = c.spent(p, reviews)
+    c.stop_for_user(p, "failure budget used up", (
+        f"Plan PR {p.id} has used its {c.policy.max_failed_reviews} failed reviews ({n}, counting earlier attempts and "
+        "the PRs it replaces), so pworkflow stopped working on it. "
+        + (f"PR #{pr.number} stays open. " if pr else "")
+        + f"To allow two more, run `python3 -m pwf grant {c.snap.root.repo}#{c.snap.root.number} {p.id} 2`."))
+
+
 def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     if c.local.unpushed.get(p.id):
         c.plain.append(Action("push_open_pr", p.id, "local head not on the remote"))
         return
     head, a, limit, pol = pr.head_sha, p.attempt, c.policy.max_repairs, c.policy
-    reviews = [f for _, f in c.marks(pr, "review", pr=p.id, attempt=a)
-               if f.get("verdict") in ("PASS", "CONDITIONAL", "FAIL")]
-    if pol.local_ci:
-        spec = intake.pr_spec(c.snap, p)
-        reviews = [f for f in reviews if not spec or f.get("spec", spec) == spec]
+    every = budget.reviews(pr.comments, c.snap.operator, p.id)
+    if (0 < pol.pr_lines_oversize < c.local.lines.get(p.id, 0) and not every and not p.main_fix
+            and not c.marks(pr, "sized", pr=p.id)
+            and c.local.manager_failures.get(f"oversize:{p.id}", 0) < pol.max_manager_failures):
+        c.oversize.append(p)                # an unanswered question never blocks it: after two tries it is reviewed
+        return
+    valid, spec = every, intake.pr_spec(c.snap, p) if pol.local_ci else ""
+    if spec:
+        valid = [f for f in every if f.get("spec", spec) == spec]
+    reviews = [f for f in valid if f.get("attempt") == str(a)]
     fails = sum(1 for f in reviews if f["verdict"] == "FAIL")
-    last = reviews[-1] if reviews else None
+    last = reviews[-1] if reviews else _standing_fail(c, p, valid, head)
 
     def candidate(rank: int, kind: str, reason: str, data: dict, over: bool = False) -> None:
         if over or c.failed(p, ("implementer", "reviewer")):
@@ -264,6 +294,20 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
     def repair(kind: str, **extra) -> None:
         n = len(c.marks(pr, "repair", pr=p.id, attempt=a, kind=kind))
         candidate(0, "repair", f"repair {kind}", {"kind": kind, "sha": head, **extra}, over=n >= limit)
+
+    if last is not None and last["verdict"] == "FAIL" and last.get("sha") == head:
+        step = budget.action(last) if reviews else "fix"      # an earlier attempt's next step was the manager's to take
+        if c.over_budget(p, every):
+            _stop_over_budget(c, p, pr, every)
+            return
+        if step == "environment" and budget.blocked_rounds(every) >= pol.max_repairs:
+            c.stop_for_user(p, "review blocked by the environment", (
+                f"Reviews of plan PR {p.id} (PR #{pr.number}) keep stopping on the environment, not on the change. "
+                "The latest review names what is missing."))
+            return
+        if step in ("redesign", "environment"):               # a repair of this approach would be wasted
+            c.triage.append(p)
+            return
 
     if pol.local_ci and pr.mergeable is False:
         repair("conflict")
@@ -297,6 +341,16 @@ def _open_pr(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
                                       {"key": f"ci-stuck:{p.id}:{head[:12]}", "text": text}))
     elif not pol.require_ci or pr.ci_state == "success":
         _merge_gate(c, p, pr)
+
+
+def _standing_fail(c: _Ctx, p: PlanPR, reviews: List[Dict[str, str]], head: str) -> Optional[Dict[str, str]]:
+    """The FAIL an earlier attempt got on this very commit, when nothing it was judged against has changed since: the
+    commit goes straight to repair. A changed Issue, a review the environment stopped or a later pass asks for a review."""
+    last = reviews[-1] if reviews else None
+    if (last is None or last["verdict"] != "FAIL" or last.get("sha") != head or budget.action(last) == "environment"
+            or not last.get("scope") or last["scope"] != budget.scope(c.issues(p), budget.partial_issues(c.snap, p))):
+        return None
+    return last
 
 
 def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
@@ -335,6 +389,23 @@ def _merge_gate(c: _Ctx, p: PlanPR, pr: PullRequest) -> None:
 
 # ---- slots ----------------------------------------------------------------------------------------------------
 
+def _released(c: _Ctx) -> List[Tuple[PlanPR, List[int]]]:
+    """Held PRs that start now: the ones other work waits for, or all of them when nothing else is moving."""
+    if not c.held:
+        return []
+    starting = {p.id for p, _ in c.starts}
+
+    def moving(q: PlanPR) -> bool:
+        pr = c.snap.prs.get(q.id)
+        waits = any(i is not None and not c.finished(i) and i.has("pwf/attention") for i in c.issues(q))
+        return q.id in starting or c.busy(q.id) or (not waits and c.in_flight(q) and (pr is None or pr.state == "open"))
+
+    needed = {d for q in c.plan.prs if not q.hold and not c.done(q) for d in q.after}
+    if any(moving(q) for q in c.plan.prs if not q.hold and not c.done(q)):
+        return [(p, claim) for p, claim in c.held if p.id in needed]
+    return c.held
+
+
 def _slots(c: _Ctx) -> List[Action]:
     if c.plan is None:
         return []
@@ -342,7 +413,7 @@ def _slots(c: _Ctx) -> List[Action]:
     out = [a for _, a in sorted(c.cands, key=lambda t: t[0])][:max(slots, 0)]
     slots -= len(out)
     flying = [q for q in c.plan.prs if not c.done(q) and c.in_flight(q)]
-    for p, claim in c.starts:
+    for p, claim in c.starts + _released(c):
         if slots <= 0:
             break
         if p.branch in c.local.peer_branches or _overlap(c.files(p), c.local.peer_files):

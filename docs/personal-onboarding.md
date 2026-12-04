@@ -8,7 +8,7 @@ then the steps for Agent Heron as a worked example. Background: README § Profil
 1. **The repository is on GitHub.** The repository the chain works in, where its Issues and pull requests live, is
    on GitHub with a default branch (`main`) that has at least one commit. It may be private. Repositories the chain
    never touches need not be on GitHub.
-2. **The Spec is reachable.** Either the repository keeps it in its own `spec/` (`spec_dir`), or it is a separate
+2. **The Spec is reachable.** Either the repository keeps it in its own `spec/` (the default), or it is a separate
    GitHub repository (`spec_repo`). A worker sees only two things: the target repository's worktree and the copy of
    the Spec. Anything else it must follow, such as another repository's interface contract, has to be in one of
    them.
@@ -18,7 +18,7 @@ then the steps for Agent Heron as a worked example. Background: README § Profil
 4. **The profile is configured** in `config.json` under `profiles.personal` (format: README § Setup).
    - `operator` is the GitHub login of the token.
    - `secrets_file` is a file holding `{"github": {"token": "…"}}`, mode 600.
-   - The Spec (`spec_dir` or `spec_repo`), and `memory_repo` when there is no Spec repository.
+   - The Spec is each repository's `spec/` and its lessons an Issue of it; `spec_repo` and `memory_repo` only for an exception.
    - An entry in `repos` for each repository that may be merged automatically (`auto_merge`), with its local `verify`
      commands. When omitted, pworkflow generates a runtime script that checks the diff for whitespace errors.
 5. **The token can do what the loop does.** Use a fine-grained token owned by the operator account, with access to
@@ -79,15 +79,12 @@ and a phone.
    "DONT MIND GH FOR NOW"). Workers and reviewers read it, and it contradicts pushing branches and opening pull
    requests.
 5. **Leave douyin4u as it is this round.** Pushing its 292 commits would publish them, and row 1 does not need it.
-6. **Configure the profile.** Most of the user's repositories keep their own `spec/`, so that is the profile's
-   default, and heron-agent points to heron-spec:
+6. **Configure the profile.** Every repository keeps its Spec in `spec/`, the default, and heron-agent points to heron-spec:
 
    ```json
    "personal": {
      "operator": "nyaaorick",
      "secrets_file": "~/.config/pworkflow/personal-secrets.json",
-     "spec_dir": "spec",
-     "memory_repo": "nyaaorick/heron-spec",
      "repos": {
        "nyaaorick/heron-agent": {"auto_merge": true, "spec_repo": "nyaaorick/heron-spec",
                                  "verify": ["<the test command>"]}

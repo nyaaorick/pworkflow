@@ -132,7 +132,9 @@ The manager plays the tech lead. It is the only AI that makes scheduling decisio
 **Authority.** On `pwf/managed` Issues the manager may redesign everything: split an Issue into several Issues or
 several PRs, deliver several Issues in one PR, close, rewrite bodies, narrow acceptance. Every change carries a comment
 saying what changed and why. An acceptance condition that cannot be verified moves to its own Issue and the original
-is narrowed. New Issues and PRs use English by default.
+is narrowed. New Issues and PRs use English by default. The manager never closes a PR (user 2026-12-02): one dropped
+from the plan stays open with a comment saying why and what replaces it, and the user decides. `pwf api` refuses the
+writes that would close one (`ops.check_api`); only the loop's CI refire closes a PR, and it reopens it at once.
 
 ## 8. Per-PR state machine
 
@@ -155,7 +157,7 @@ detection uses the plan's predicted files until a branch exists, then its real `
 
 | Level | Situation | Handling |
 |---|---|---|
-| Prevention | Planning | Conflict groups, small PRs, merge as soon as green. Other people's open PRs on the same files push ours later or around them. |
+| Prevention | Planning | Conflict groups, PRs of 800 to 1,200 lines, merge as soon as green. Other people's open PRs on the same files push ours later or around them. |
 | Mechanical | Main moved (our merge, another chain, a teammate) | The loop checks each open PR's `mergeable` and CI after main changes. A conflict or red CI starts a repair session on that PR: merge main into the branch (forward only, never force-push), resolve, run the affected checks, push. |
 | Semantic or repeated | Two failed repairs, or someone else's change invalidates the PR's approach | Escalate to the manager: re-plan, rebuild on the new design, or attention. |
 
@@ -174,6 +176,22 @@ through the normal flow. The user is notified, not asked.
   in the chain's language, labelled `pwf/managed` and linked to the chain root, carrying a hidden marker (PR and finding) so a retried
   review never opens it twice. Those new Issues wake the manager, which re-plans and adds PRs. **Fail**: acceptance
   `unmet` or a blocker; the PR goes back for repair.
+- PR size (user 2026-12-03, `size.py`): plans aim for 800 to 1,200 changed lines without tests, documentation, lock and
+  generated files (`policy.pr_lines_min`, `pr_lines_max`); small Issues of one module share a PR. Estimates (`lines`)
+  and real sizes are advice and a record (`run/<chain>/sizes.json`), never a gate. Above `pr_lines_oversize` (2,400) the
+  manager judges the PR once before its first review (`oversize:<id>`, `size-ok`); after two unanswered tries it is
+  reviewed as it is.
+- Review follow-ups are collected: a plan PR with `hold` starts once nothing else is moving, when other work waits for
+  it, or when the manager releases it.
+- A failed review names its next step (user 2026-12-02): `fix` starts a repair; `redesign` and `environment` wake the
+  manager without one. The reviewer writes it to `action.json` beside the report, so report schemas stay as they are;
+  a missing or malformed file means `fix`. A second `environment` stop goes to the user.
+- Failure budget (`budget.py`): at most `policy.max_failed_reviews` (4; 0 = off) failed heads per PR, counted across
+  attempts and across the PRs it `replaces`. `plan-put` stamps the inherited count (`carried`) from the forge and
+  refuses to drop a PR with failed reviews that no `replaces` or `retired` names. When it is used up the Issue gets
+  `pwf/attention` and the PR stays open; only a person adds to it (`pwf grant`).
+- A commit that failed is not reviewed again at a new attempt: it goes straight to repair, unless its Issue's text or
+  split changed (`scope` in the review marker) or the environment stopped that review.
 - Each PR is reviewed once; later heads keep the decision once the required CI passes (Spec v2.18i). Findings found
   after the decision become new Issues. A change to the Issue's scope needs a new review.
 - Merge: CI green on the head and a passing decision → `gitea.py bot-review <o/r> <n> --sha <head> --merge`
@@ -435,6 +453,13 @@ repositories included: one chain, one Spec, so every claim and review of it reco
 before gets it once); from then on the binding wins over the configuration, because the SHAs the chain has recorded
 are commits of that repository. Where the configuration has moved since, the run log and `pwf doctor` say so. The
 memory Issue stays the profile's (`memory_repo`). Company refuses the Spec keys.
+
+**One place for every personal project (user 2026-12-03): `spec/`.** It is the default and needs no configuration.
+`work.spec_folder_snapshot` reads `spec/` once it holds `.md` files, else `docs/`, else the root files alone; the
+manager's first PR of a chain creates `spec/` and moves the files that hold rules there, alone. User documentation stays
+in `docs/`. `spec/REVIEW.md` holds the review rules; the checks on a report are pworkflow's (`personal_review.py`), and
+nothing is added to a project's branches any more (four PRs lost two repairs each to that); a project with checks of its
+own may keep `spec/review.py`. Lessons are an Issue of the chain's own repository.
 
 **A Spec kept in the repository (`spec_dir`, user 2026-11-29).** Most personal projects keep their Spec in their own
 `spec/`, beside the code. Then the Spec is (root repository, its branch, `spec/`) and its SHA is that repository's

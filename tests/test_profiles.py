@@ -76,7 +76,7 @@ class Config(unittest.TestCase):
             self.assertNotIn(key, eff)
         self.assertEqual(eff["secrets_file"], str(self.tmp / "personal-secrets.json"))
         self.assertEqual((eff["platform"], eff["spec_repo"], eff["spec_branch"], eff["memory_repo"]),
-                         ("github", "me/Spec", "trunk", "me/Spec"))
+                         ("github", "me/Spec", "trunk", ""))
         self.assertEqual((eff["clis"], eff["policy"], eff["merge_method"]), (self.cfg["clis"], {"max_repairs": 2},
                                                                              "squash"))
         self.assertEqual(profiles.token(eff), "tok")          # not the github token in the company secrets file
@@ -200,6 +200,46 @@ class Isolation(unittest.TestCase):
             ops.check_api(self.personal, method, path)
         ops.check_api(self.company, "PUT", "/repos/me/App/pulls/5/merge")      # company: Gitea as before
 
+    def test_pwf_api_never_closes_a_pull_request(self) -> None:
+        """Only the loop's CI refire closes one, and it reopens it at once. A person closes a PR for good."""
+        def issue(repo: str, n: int) -> dict:
+            if n == 99:
+                raise OSError("forge down")
+            return {"number": n, "pull_request": {"url": "x"} if n == 5 else None}
+        closed = {"state": "closed"}
+        for ctx in (self.personal, self.company):
+            with mock.patch.object(ctx.forge, "issue", side_effect=issue):
+                for method, path, body in (
+                        ("PATCH", "/repos/me/App/pulls/5", closed), ("patch", "/repos/me/App/pulls/5/", closed),
+                        ("POST", "/repos/me/App/pulls/5", closed), ("PATCH", "/repos/me/App/pulls/5?x=1", {"state": "Closed"}),
+                        ("PATCH", "/repos/me/App//pulls/5", closed), ("PATCH", "/repos/me/App/%70ulls/5", closed),
+                        ("PATCH", "/repos/me/App/issues/5", closed), ("PATCH", "/repos/me/App/issues/5", {"state": "closed", "title": "t"}),
+                        ("DELETE", "/repos/me/App/issues/5", None), ("DELETE", "/repos/me/App/branches/feat/one", None),
+                        ("PATCH", "/repos/me/App/issues/99", closed)):              # unsure: stop
+                    with self.assertRaises(SystemExit, msg=(ctx.profile, method, path)):
+                        ops.check_api(ctx, method, path, body)
+                for method, path, body in (
+                        ("PATCH", "/repos/me/App/issues/6", closed), ("PATCH", "/repos/me/App/issues/5", {"title": "t"}),
+                        ("PATCH", "/repos/me/App/pulls/5", {"title": "t"}), ("PATCH", "/repos/me/App/pulls/5", {"state": "open"}),
+                        ("GET", "/repos/me/App/pulls/5", None), ("GET", "/repos/me/App/branches/main", None),
+                        ("POST", "/repos/me/App/issues/5/comments", {"body": "kept open", "state": "closed"})):
+                    ops.check_api(ctx, method, path, body)
+        with self.assertRaises(SystemExit):                                         # GitHub's other routes to the same write
+            ops.check_api(self.personal, "PATCH", "/repositories/1/pulls/5", closed)
+        with self.assertRaises(SystemExit):
+            ops.check_api(self.personal, "POST", "/graphql", {"query": "mutation{closePullRequest(input:{}){clientMutationId}}"})
+        ops.check_api(self.personal, "POST", "/graphql", {"query": "query{viewer{login}}"})
+
+    def test_the_api_command_checks_the_body_it_sends(self) -> None:
+        from pwf import cli
+        data = self.tmp / "body.json"
+        data.write_text('{"state": "closed"}')
+        with mock.patch.object(cli.ops, "load", return_value=self.personal), \
+                mock.patch.object(self.personal.forge, "request") as request:
+            with self.assertRaises(SystemExit):
+                cli.main(["api", "PATCH", "/repos/me/App/pulls/5", "--data", str(data)])
+            request.assert_not_called()
+
     def test_workers_do_not_inherit_the_personal_token(self) -> None:
         self.assertEqual(ops.worker_env_unset(self.company), [])
         with mock.patch.dict(os.environ, {"PWF_TEST_GH": "secret"}):
@@ -290,7 +330,7 @@ class PerRepositorySpec(unittest.TestCase):
         self.assertEqual(profiles.spec_of(company, "me/App"), ("Calculation-Studio/Spec", "main", ""))
         self.assertEqual((self.ctx("me/App#7").cfg["spec_repo"], self.ctx("me/Plain#7").cfg["spec_repo"]),
                          ("me/AppSpec", "me/Spec"))
-        self.assertEqual(self.ctx("me/App#7").cfg["memory_repo"], "me/Spec")        # memory stays the profile's
+        self.assertEqual(self.ctx("me/App#7").cfg["memory_repo"], "me/App")         # lessons stay with the project
 
     def test_spec_keys_are_checked_and_personal_only(self) -> None:
         for bad in ({"spec_repo": "<YOUR_LOGIN>/<ITS_SPEC>"}, {"spec_repo": "no-owner"}, {"spec_repo": 3},
@@ -369,6 +409,19 @@ class InRepositorySpec(unittest.TestCase):
     def ctx(self, ref, name="personal", cfg=None):
         return ops.make_ctx(cfg or self.cfg, self.path, name, ref, home=self.tmp, forge=FakeGitHub(login=OP))
 
+    def test_spec_is_the_default_for_every_project(self) -> None:
+        _, cfg = write_config(self.tmp, spec_repo=None, memory_repo="me/Private", repos={"me/Ext": {"spec_repo": "me/ExtSpec"}})
+        for key in ("spec_repo", "spec_branch", "spec_dir"):
+            cfg["profiles"]["personal"].pop(key, None)
+        eff = profiles.effective(cfg, "personal")
+        self.assertEqual(profiles.spec_of(eff, "me/App"), ("me/App", "main", "spec"))
+        self.assertEqual(profiles.spec_of(eff, "me/Ext"), ("me/ExtSpec", "main", ""))          # an exception stays one
+        cfg["profiles"]["personal"]["spec_repo"] = "me/Spec"                                    # a Spec repository: whole
+        self.assertEqual(profiles.spec_of(profiles.effective(cfg, "personal"), "me/App"), ("me/Spec", "main", ""))
+        cfg["profiles"]["personal"]["spec_repo"] = "<YOUR_LOGIN>/<SPEC_REPO>"                   # unfilled: still refused
+        with self.assertRaisesRegex(profiles.ProfileError, "spec_repo"):
+            profiles.effective(cfg, "personal")
+
     def test_each_chain_reads_the_spec_directory_of_its_own_repository(self) -> None:
         eff = profiles.effective(self.cfg, "personal")
         self.assertEqual((eff["spec_repo"], eff["spec_dir"], eff["memory_repo"]), ("", "spec", "me/Private"))
@@ -386,8 +439,13 @@ class InRepositorySpec(unittest.TestCase):
         self.assertEqual(profiles.spec_label(("", "main", "spec")), "<each repository>@main spec/")
 
     def test_the_directory_and_the_memory_repository_are_checked(self) -> None:
-        with self.assertRaisesRegex(profiles.ProfileError, "memory_repo.*preferably private"):
-            profiles.effective(write_config(self.tmp, spec_repo=None, spec_dir="spec")[1], "personal")
+        _, cfg = write_config(self.tmp, spec_repo=None, spec_dir="spec")
+        cfg["profiles"]["personal"].pop("memory_repo", None)                  # lessons: each chain's own repository
+        self.assertEqual(profiles.effective(cfg, "personal")["memory_repo"], "")
+        for repo in ("me/App", "me/Other"):
+            self.assertEqual(self.ctx(f"{repo}#7", cfg=cfg).cfg["memory_repo"], repo)
+        with self.assertRaisesRegex(SystemExit, "no chain"):
+            ops.memory_issue(self.ctx("", cfg=cfg))
         for bad in ("/spec", "../x", "a/../b", "", "  ", "<SPEC_DIR>", 3, ".git", "sp ec", None):
             with self.assertRaises(profiles.ProfileError, msg=bad):
                 profiles.effective(write_config(self.tmp, spec_dir=bad)[1], "personal")
@@ -411,7 +469,7 @@ class InRepositorySpec(unittest.TestCase):
                 profiles.effective(cfg, "company")
         calls = []
         work = SimpleNamespace(spec_tree=lambda r, s: calls.append(("tree", r, s)) or self.tmp / "t",
-                               spec_snapshot=lambda r, s, d: calls.append(("dir", r, s, d)) or self.tmp / "d")
+                               spec_folder_snapshot=lambda r, s, d: calls.append(("dir", r, s, d)) or self.tmp / "d")
         for cfg in (company.cfg, self.ctx("me/App#7").cfg, self.ctx("me/Ext#7").cfg):
             Loop.tree_for(SimpleNamespace(cfg=cfg, ctx=SimpleNamespace(work=work), spec_trees={}), "a" * 40)
         self.assertEqual(calls, [("tree", "Calculation-Studio/Spec", "a" * 40), ("dir", "me/App", "a" * 40, "spec"),
@@ -510,7 +568,7 @@ class SwitchKeepsRunningChains(unittest.TestCase):
             worktree=lambda r, b, base="main": (wt / b.replace("/", "--")).mkdir(parents=True, exist_ok=True)
             or wt / b.replace("/", "--"),
             fetch=lambda r: None, head=lambda p: "0" * 40, ahead=lambda p, b="origin/main": 0,
-            changed_files=lambda p, b="origin/main": [], unpushed=lambda p, b: False, foreign=lambda p, b: False,
+            changed_files=lambda p, b="origin/main": [], unpushed=lambda p, b: False, foreign=lambda p, b: False, code_lines=lambda *a, **k: 0,
             dirty=lambda p: False, spec_main=lambda r: "c" * 40, spec_tree=lambda r, s: self.tmp,
             remove_worktree=lambda r, b: None)
         self.ctx = ctx

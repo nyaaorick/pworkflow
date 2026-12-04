@@ -106,9 +106,13 @@ class PlanPR:
     files: List[str] = field(default_factory=list)   # predicted files or directories (prefix match)
     cli: str = ""                 # preferred implementer CLI; "" = role default
     model: str = ""
-    attempt: int = 1              # bumped by the manager after a triage; resets repair and review counts
+    attempt: int = 1              # bumped by the manager after a triage; resets the per-attempt repair limits only
     notes: str = ""               # implementation brief from the manager
     main_fix: bool = False        # repairs a red main (forward fix or revert): may merge while main is red
+    replaces: List[str] = field(default_factory=list)   # ids of earlier PRs whose work this one takes over
+    carried: int = 0              # failed reviews those PRs had spent; stamped by plan-put (budget.py)
+    lines: int = 0                # the manager's estimate of its size (size.py); 0 = none given
+    hold: bool = False            # collecting work (review follow-ups): starts once nothing else is moving
 
 
 @dataclass
@@ -118,12 +122,19 @@ class Plan:
     basis: str = ""               # chain fingerprint the plan was made on
     v: int = 1
     comment_id: int = 0           # the root comment holding it; not serialized
+    retired: List[str] = field(default_factory=list)    # ids dropped on purpose, with no PR taking over
 
     def get(self, pr_id: str) -> Optional[PlanPR]:
         return next((p for p in self.prs if p.id == pr_id), None)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"v": self.v, "parallel": self.parallel, "basis": self.basis, "prs": [asdict(p) for p in self.prs]}
+        prs = [asdict(p) for p in self.prs]
+        for raw in prs:                       # left out when empty: a runner without these fields still reads the plan
+            for key in ("replaces", "carried", "lines", "hold"):
+                if not raw[key]:
+                    del raw[key]
+        out = {"v": self.v, "parallel": self.parallel, "basis": self.basis, "prs": prs}
+        return {**out, "retired": list(self.retired)} if self.retired else out
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=1)
@@ -151,7 +162,7 @@ class Plan:
             except TypeError as exc:
                 raise ValueError(f"plan PR {raw.get('id')!r}: {exc}") from None
         return cls(prs=prs, parallel=int(data.get("parallel", 3)), basis=str(data.get("basis", "")),
-                   v=int(data.get("v", 1)))
+                   v=int(data.get("v", 1)), retired=data.get("retired") or [])
 
     def validate(self, children: Optional[set] = None) -> List[str]:
         """Return every problem found (empty list = valid). `children`: Issue numbers of the chain."""
@@ -187,6 +198,16 @@ class Plan:
                     errors.append(f"{where}: after names unknown PR {dep!r}")
             if not all(isinstance(f, str) for f in p.files) or not all(isinstance(a, str) for a in p.after):
                 errors.append(f"{where}: files and after must be lists of strings")
+            if type(p.lines) is not int or p.lines < 0:
+                errors.append(f"{where}: lines must be a number of changed lines")
+            if not isinstance(p.hold, bool):
+                errors.append(f"{where}: hold must be true or false")
+            if not isinstance(p.replaces, list) or not all(isinstance(r, str) for r in p.replaces):
+                errors.append(f"{where}: replaces must be a list of PR ids")
+            elif p.id in p.replaces:
+                errors.append(f"{where}: a PR cannot replace itself")
+        if not isinstance(self.retired, list) or not all(isinstance(r, str) for r in self.retired):
+            errors.append("retired must be a list of PR ids")
         if not errors and _has_cycle({p.id: list(p.after) for p in self.prs}):
             errors.append("plan PR 'after' dependencies form a cycle")
         return errors
@@ -246,6 +267,7 @@ class LocalFacts:
     delivered: Dict[str, bool] = field(default_factory=dict)     # PR id -> the worker wrote pr.md (title + body)
     unpushed: Dict[str, bool] = field(default_factory=dict)      # PR id -> local head not on the remote branch
     local_ci: Dict[str, str] = field(default_factory=dict)       # PR id -> local result for the current base and head
+    lines: Dict[str, int] = field(default_factory=dict)          # PR id -> real size of its branch (size.py)
     files: Dict[str, List[str]] = field(default_factory=dict)    # PR id -> real changed files of its branch
     foreign_push: Dict[str, bool] = field(default_factory=dict)  # PR id -> remote head not from our local branch
     failures: Dict[str, int] = field(default_factory=dict)       # "role:prid:attempt" -> failed sessions
@@ -259,6 +281,10 @@ class LocalFacts:
 @dataclass
 class Policy:
     max_repairs: int = 2                  # per repair kind and per review FAIL, at one attempt
+    max_failed_reviews: int = 4           # per PR across attempts and the PRs it replaces (budget.py); 0 = no limit
+    pr_lines_min: int = 800               # the size a plan aims for (size.py): advice to the manager, never a gate
+    pr_lines_max: int = 1200
+    pr_lines_oversize: int = 2400         # above it the manager judges the PR before its first review; 0 = never
     max_session_failures: int = 2
     ci_stuck_minutes: int = 60
     max_manager_failures: int = 2

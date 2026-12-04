@@ -13,9 +13,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Union
+from typing import Any, Dict, List, Sequence, Tuple, Union
 
+from . import budget, personal_review
+from .work import SPEC_FOLDERS
+
+DEFAULT_GATE = Path(personal_review.__file__)
 SCRIPT = "skills/review/scripts/review.py"
 TITLE_MAX = 100
 TIMEOUT = 120                      # seconds; the script only reads small files
@@ -47,10 +52,14 @@ def build_request(issue: Union[str, Sequence[str]], spec_sha: str, acceptance: s
 
 
 def _run(spec_tree: Any, *args: Any) -> str:
-    script = Path(spec_tree) / SCRIPT
+    return _run_script(Path(spec_tree) / SCRIPT, *args)
+
+
+def _run_script(script: Path, *args: Any, env=None, cwd=None) -> str:
     cmd = [sys.executable or "python3", "-I", str(script)] + [str(a) for a in args]
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT, check=False)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT,
+                              check=False, env=env, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReviewInvalid(f"cannot run {script}: {exc}") from exc
     out = proc.stdout.decode("utf-8", "replace")
@@ -58,6 +67,17 @@ def _run(spec_tree: Any, *args: Any) -> str:
         err = proc.stderr.decode("utf-8", "replace").strip()
         raise ReviewInvalid(err or out.strip() or f"{script.name} exited with status {proc.returncode}")
     return out
+
+
+def project_gate(source: bytes, command: str, request: Path, checkout: Path, env: dict, *args: Path) -> str:
+    """Execute a fresh trusted copy. The worktree and reviewer-writable files never supply executable code."""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "review.py"
+        script.write_bytes(source)
+        result = _run_script(script, command, request, *args, cwd=checkout, env=env)
+    if command == "prepare" and not result.strip():
+        raise ReviewInvalid("the review script's prepare produced no instructions")
+    return result.strip()
 
 
 def prepare(spec_tree: Any, request_path: Any) -> str:
@@ -111,6 +131,19 @@ def load_conditions(path: Any) -> List[Dict[str, str]]:
     return out
 
 
+def load_action(path: Any) -> Tuple[str, str]:
+    """A failed review's next step and why, from the reviewer's action file: ("fix", "") when it is absent or unusable,
+    so a malformed file costs a repair and never a whole review."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "fix", ""
+    if not isinstance(value, dict) or value.get("action") not in budget.ACTIONS:
+        return "fix", ""
+    reason = value.get("reason")
+    return value["action"], " ".join(reason.split())[:600] if isinstance(reason, str) else ""
+
+
 def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
     """PASS, CONDITIONAL or FAIL for a validated report and the reviewer's conditions. Accepts the `conclude`
     envelope as well as the bare report."""
@@ -128,8 +161,6 @@ def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
 # head and Spec SHA; the report must repeat both, so a report is bound to exactly one PR head and one Spec version.
 
 
-LOCAL_VERDICTS = ("PASS", "FAIL")
-LOCAL_REPORT_KEYS = {"head_sha", "spec_sha", "verdict", "summary", "blockers", "evidence"}
 GUIDANCE = ("AGENTS.md", "CLAUDE.md", "README.md", "docs/collaboration/workflow.md", "skills/review/SKILL.md",
             "skills/start-task/SKILL.md", "skills/fix-bug/SKILL.md", "skills/finish-task/SKILL.md")
 
@@ -143,6 +174,19 @@ def local_request(issue: Union[str, Sequence[str]], spec_repo: str, spec_sha: st
     if spec_dir:
         out["SPEC_DIR"] = spec_dir
     return out
+
+
+def spec_folder(spec_tree: Any, want: str) -> str:
+    """The Spec directory the copy at `spec_tree` really holds (work.spec_folder_snapshot copies one)."""
+    if want not in SPEC_FOLDERS:
+        return want
+    return next((f for f in SPEC_FOLDERS if (Path(spec_tree) / f).is_dir()), want)
+
+
+def review_rules(spec_tree: Any, folder: str) -> str:
+    """The project's review rules: `REVIEW.md` of the Spec this work was claimed under, "" without one."""
+    path = Path(spec_tree) / folder / "REVIEW.md"
+    return path.read_text(encoding="utf-8").strip() if folder and path.is_file() else ""
 
 
 def dir_guidance(spec_tree: Any, spec_dir: str) -> List[str]:
@@ -173,25 +217,10 @@ def _load(path: Any, what: str) -> Any:
 def conclude_local(request_path: Any, report_path: Any) -> Dict[str, Any]:
     """Validate the independent review for its requested head and Spec."""
     req, rep = _load(request_path, "request"), _load(report_path, "report")
-    if not isinstance(rep, dict) or set(rep) != LOCAL_REPORT_KEYS:
-        raise ReviewInvalid(f"report must have exactly the fields {sorted(LOCAL_REPORT_KEYS)}")
-    if rep["head_sha"] != req.get("HEAD_SHA"):
-        raise ReviewInvalid(f"report is for head {rep['head_sha']!r}, the request for {req.get('HEAD_SHA')!r}")
-    if rep["spec_sha"] != req.get("SPEC_SHA"):
-        raise ReviewInvalid(f"report is for Spec {rep['spec_sha']!r}, the request for {req.get('SPEC_SHA')!r}")
-    if rep["verdict"] not in LOCAL_VERDICTS:
-        raise ReviewInvalid(f"verdict must be one of {LOCAL_VERDICTS}")
-    if not isinstance(rep["summary"], str) or not rep["summary"].strip():
-        raise ReviewInvalid("summary must be a non-empty string")
-    for key in ("blockers", "evidence"):
-        if not isinstance(rep[key], list) or not all(isinstance(x, str) and x.strip() for x in rep[key]):
-            raise ReviewInvalid(f"{key} must be a list of non-empty strings")
-    if not rep["evidence"]:
-        raise ReviewInvalid("evidence needs at least one item")
-    if rep["verdict"] == "FAIL" and not rep["blockers"]:
-        raise ReviewInvalid("a FAIL needs at least one blocker")
-    if rep["verdict"] == "PASS" and rep["blockers"]:
-        raise ReviewInvalid("a PASS has no blockers")
+    try:
+        personal_review.validate(req, rep)
+    except ValueError as exc:
+        raise ReviewInvalid(str(exc)) from exc
     return {"verdict": rep["verdict"], "report": rep, "blockers": rep["blockers"]}
 
 

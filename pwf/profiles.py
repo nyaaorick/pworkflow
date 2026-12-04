@@ -12,7 +12,7 @@ bound to its profile by `run/<chain>/profile.json` and keeps it whatever the act
 
 Spec. Company always uses its own Spec. A personal Spec is (repository, branch, directory): `spec_repo` @
 `spec_branch`, the whole repository; or, with `spec_dir` and no `spec_repo`, that directory of the chain's own root
-repository (most projects keep their Spec in `spec/`). Both can be set per repository in `repos[<repo>]`; a chain
+repository. With neither set it is `spec/` (SPEC_DIR): one place for every project. Both can be set per repository in `repos[<repo>]`; a chain
 takes the Spec of its root's repository. A personal chain's binding records the Spec it started with, and the chain
 keeps it whatever the configuration says later, since every SHA it has recorded is a commit of that repository.
 """
@@ -29,7 +29,8 @@ SHARED_KEYS = ("clis", "roles", "timeouts", "policy", "tick_seconds")
 # What loading a profile needs; the rest (company: workspace, gitea_py, spec_repo, memory_repo) is checked by doctor
 # and read where it is used, as before profiles existed.
 _REQUIRED = {"gitea": ("gitea_url", "secrets_file", "operator"),
-             "github": ("operator", "spec_repo", "memory_repo")}
+             "github": ("operator", "spec_repo")}
+SPEC_DIR = "spec"                    # where a personal project keeps its Spec unless the configuration says otherwise
 _GITHUB_DEFAULTS = {"api_url": "https://api.github.com", "git_url": "https://github.com", "spec_branch": "main",
                     "merge_method": "squash", "repos": {}}
 MERGE_METHODS = ("squash", "merge", "rebase")
@@ -90,13 +91,14 @@ def effective(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
         base.update(_GITHUB_DEFAULTS, repos={})
     out = {**base, **own, "profile": name, "platform": kind}
     if kind == "github":
+        if "spec_dir" not in out and _unfilled(out.get("spec_repo")) and not out.get("spec_repo"):
+            out["spec_dir"] = SPEC_DIR
         if "spec_dir" in out:
             out["spec_dir"] = _check_dir(f"profile {name!r}: spec_dir", out["spec_dir"])
             if _unfilled(out.get("spec_repo")):
                 out["spec_repo"] = ""                 # in-repository Spec: each chain's root repository
-        out.setdefault("memory_repo", out.get("spec_repo"))
         if _unfilled(out.get("memory_repo")):
-            out["memory_repo"] = out.get("spec_repo")
+            out["memory_repo"] = ""                       # each chain's lessons: an Issue of its root's repository
         if not out.get("token_env") and _unfilled(out.get("secrets_file")):
             raise ProfileError(f"profile {name!r} needs token_env or secrets_file (a JSON file with github.token)")
         if out.get("merge_method") not in MERGE_METHODS:
@@ -104,9 +106,7 @@ def effective(cfg: Dict[str, Any], name: str) -> Dict[str, Any]:
     missing = [k for k in _REQUIRED[kind] if _unfilled(out.get(k))
                and not (k == "spec_repo" and kind == "github" and out.get("spec_dir"))]
     if missing:
-        hint = (" (with spec_dir and no spec_repo there is no Spec repository to keep the memory Issue in: name "
-                "one, preferably private)" if "memory_repo" in missing and out.get("spec_dir") else "")
-        raise ProfileError(f"profile {name!r} is missing: {', '.join(missing)} (fill them in the config){hint}")
+        raise ProfileError(f"profile {name!r} is missing: {', '.join(missing)} (fill them in the config)")
     _check_repos(name, out.get("repos"), kind)
     return out
 
@@ -267,7 +267,8 @@ def for_chain(eff: Dict[str, Any], state: Path, chain_ref: str) -> Dict[str, Any
         spec = (str(rec["spec_repo"]), str(rec.get("spec_branch") or "main"), str(rec.get("spec_dir") or ""))
     else:
         spec = configured_spec
-    out = {**eff, "spec_repo": spec[0], "spec_branch": spec[1], "spec_dir": spec[2]}
+    out = {**eff, "spec_repo": spec[0], "spec_branch": spec[1], "spec_dir": spec[2],
+           "memory_repo": eff.get("memory_repo") or chain_ref.rsplit("#", 1)[0]}
     if spec != configured_spec:
         out["spec_config"] = list(configured_spec)
     return out

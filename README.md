@@ -43,19 +43,31 @@ A repository missing from `repos` gets reviews but no automatic merge. The token
 requests (write) and Commit statuses and Checks (read) on those repositories, Contents (read) on each separate Spec
 repository and Issues (write) on `memory_repo`; the full table is in docs/personal-onboarding.md.
 
+The review script is pworkflow's (`pwf/personal_review.py`); nothing is added to a project. A project's own review rules
+go in `spec/REVIEW.md`. One that needs checks of its own may keep `spec/review.py`; the version of the PR base recorded
+at review start runs. The same script handles both phases in the project checkout:
+`prepare REQUEST` prints reviewer instructions, and `conclude REQUEST REPORT` validates the report and prints
+`{"verdict":"PASS"}` or `{"verdict":"FAIL"}`. A nonzero exit rejects the input.
+
+The default asks for an English review of the highest-risk changed behavior or interface, and checks that the report
+names a file in the reviewed diff. If acceptance depends on evidence from an unavailable device or platform, the
+reviewer records the missing observation and the runner places the Issue under `pwf/attention`.
+
 The Spec. A chain uses the Spec of its root's repository, and keeps the one it started with even if the
 configuration changes later (its `profile.json` records it).
 
-- Kept in each repository, as most projects do: `"spec_dir": "spec"` and no `spec_repo`. A chain's Spec is then
+- Kept in each repository's `spec/`, the default when neither `spec_dir` nor `spec_repo` is set. A project whose
+  rules are still in `docs/` is read from there until its first PR moves them. A chain's Spec is then
   `spec/` of its root's repository at the main commit when an Issue is claimed: work claimed later sees what earlier
   PRs merged into `spec/`, and work already claimed keeps its version. The reviewer reads a copy of `spec/` and of the
   root's AGENTS.md, CLAUDE.md and README.md at that commit (no checkout of the code); a PR may edit `spec/`, but is
-  judged by the copy, never by its own edits. `memory_repo` is required here (the manager's memory is an Issue in it;
-  a private repository keeps it private).
-- A separate repository: `spec_repo` and `spec_branch` (`memory_repo` defaults to it); with `spec_dir` as well, that
+  judged by the copy, never by its own edits. `spec/REVIEW.md` holds the
+  project's review rules; the checks on a report are pworkflow's. Lessons are an Issue of the chain's repository
+  (as public as it is) unless `memory_repo` names another.
+- A separate repository: `spec_repo` and `spec_branch`; with `spec_dir` as well, that
   directory of it.
-- Per repository: `spec_dir`, `spec_repo` and `spec_branch` in `repos[<repo>]` override the profile's, so one project
-  can keep `spec/`, another `docs/spec`, a third a separate repository. `pwf profile` lists each repository's Spec and
+- Per repository: `spec_dir`, `spec_repo` and `spec_branch` in `repos[<repo>]` override the profile's for an exception,
+  such as a public project with a private Spec repository. `pwf profile` lists each repository's Spec and
   `pwf doctor` checks that each one exists.
 
 ## Running a chain

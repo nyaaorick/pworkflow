@@ -11,14 +11,11 @@
     "personal": {
       "operator": "<YOUR_GITHUB_LOGIN>",
       "secrets_file": "<PATH_TO>/personal-secrets.json",
-      "spec_repo": "<YOUR_GITHUB_LOGIN>/<YOUR_SPEC_REPO>",
-      "spec_branch": "main",
-      "memory_repo": "<YOUR_GITHUB_LOGIN>/<YOUR_SPEC_REPO>",
       "merge_method": "squash",
       "repos": {
         "<YOUR_GITHUB_LOGIN>/<REPO>": {"auto_merge": true, "ci": false, "merge_method": "squash",
                                      "verify": ["<a command that must pass, e.g. python3 -m unittest>"]},
-        "<YOUR_GITHUB_LOGIN>/<PROJECT_REPO>": {"auto_merge": true, "spec_dir": "spec", "verify": []},
+        "<YOUR_GITHUB_LOGIN>/<PROJECT_REPO>": {"auto_merge": true, "verify": []},
         "<YOUR_GITHUB_LOGIN>/<OTHER_REPO>": {"auto_merge": true,
                                            "spec_repo": "<YOUR_GITHUB_LOGIN>/<THAT_PROJECTS_SPEC_REPO>",
                                            "spec_branch": "main", "verify": []}
@@ -26,7 +23,7 @@
     }
   },
   "tick_seconds": 60,
-  "policy": {"max_repairs": 2, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
+  "policy": {"max_repairs": 2, "max_failed_reviews": 4, "pr_lines_min": 800, "pr_lines_max": 1200, "pr_lines_oversize": 2400, "max_session_failures": 2, "ci_stuck_minutes": 60, "max_manager_failures": 2},
   "timeouts": {"manager": 1800, "implementer": 5400, "reviewer": 2700},
   "clis": {
     "agy": {

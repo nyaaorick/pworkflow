@@ -9,13 +9,14 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from . import chain, intake, markers, memory, profiles
+from . import budget, chain, intake, markers, memory, profiles
 from .forge import Forge, ForgeError
-from .model import LABELS, Plan
+from .model import LABELS, Plan, PlanPR
 from .notify import Notifier
 from .sessions import is_chain_locked
 from .work import Work
@@ -25,12 +26,17 @@ HOME = Path(__file__).resolve().parent.parent
 PLAN_SCHEMA = """{"v": 1, "parallel": 3, "prs": [
   {"id": "P1", "repo": "Owner/Repo", "issues": [1124], "branch": "feat/short-kebab-name",
    "title": "PR title", "after": [], "group": "", "files": ["src/area/"], "cli": "", "model": "",
-   "attempt": 1, "notes": "implementation brief for the worker"}]}
+   "attempt": 1, "lines": 900, "notes": "implementation brief for the worker"}]}
 - id: P1, P2 … stable across re-plans; keep ids of PRs already started or merged.
 - issues: chain Issue numbers this PR delivers (one PR may deliver several; an Issue may span several PRs).
 - after: ids that must MERGE before this PR starts (no stacking). group: one in-flight PR per group.
 - files: predicted paths or directory prefixes; used to keep overlapping PRs apart.
-- attempt: bump it to restart a PR after a triage (resets its repair and review counts).
+- attempt: bump it to restart a PR after a triage (resets its per-attempt repair limits; failed reviews keep counting).
+- lines: your estimate of changed lines (added plus deleted) without tests, documentation, lock and generated files.
+- hold: true for a PR that still collects Issues (review follow-ups): it starts once nothing else is moving, or when you
+  set it to false.
+- replaces: ids of earlier PRs whose work this one takes over, also under a new Issue; their failed reviews count here.
+- retired (top level, beside prs): ids of PRs with failed reviews that you drop and nothing takes over.
 - main_fix: true only for a PR that repairs a red main (forward fix or revert); it may merge while main is red.
 - parallel: worker sessions at once. basis is stamped by plan-put."""
 
@@ -211,10 +217,36 @@ _PRIVILEGED_API = re.compile(r"^/repos/[^/]+/[^/]+/(?:pulls/\d+/(?:merge|reviews
                              r"contents/|branches/[^?]*/protection|rulesets|collaborators|hooks|keys|actions/secrets)")
 
 
-def check_api(ctx: Ctx, method: str, path: str) -> None:
-    if ctx.platform == "github" and method.upper() != "GET" and _PRIVILEGED_API.match(path.split("?", 1)[0]):
-        raise SystemExit(f"pwf api: {method.upper()} {path} is a privileged write; only the loop merges, approves "
+# A PR stays open until it merges or a person closes it. Only the loop's CI refire closes one, and reopens it at once.
+_ITEM_API = re.compile(r"^/repos/([^/]+/[^/]+)/(pulls|issues)/(\d+)$")
+_BRANCH_API = re.compile(r"^/repos/[^/]+/[^/]+/branches/.+")
+_CLOSE_QUERY = re.compile(r"closePullRequest|deleteRef|updateRefs")
+
+
+def check_api(ctx: Ctx, method: str, path: str, body: Any = None) -> None:
+    method = method.upper()
+    if method == "GET":
+        return
+    route = re.sub(r"/+", "/", urllib.parse.unquote(path.split("?", 1)[0])).rstrip("/")
+    if ctx.platform == "github" and (_PRIVILEGED_API.match(route) or _PRIVILEGED_API.match(path.split("?", 1)[0])):
+        raise SystemExit(f"pwf api: {method} {path} is a privileged write; only the loop merges, approves "
                          "or pushes")
+    if ctx.platform == "github" and route.startswith("/repositories/"):
+        raise SystemExit(f"pwf api: {method} {path}: name the repository as /repos/OWNER/NAME")
+    item = _ITEM_API.match(route)
+    closes = method == "DELETE" or (isinstance(body, dict) and str(body.get("state", "")).lower() == "closed")
+    if item and closes:
+        repo, kind, number = item.group(1), item.group(2), int(item.group(3))
+        try:
+            is_pr = kind == "pulls" or bool(ctx.forge.issue(repo, number).get("pull_request"))
+        except (ForgeError, OSError, ValueError) as exc:
+            raise SystemExit(f"pwf api: cannot tell whether #{number} is a PR, so it is not closed: {exc}") from None
+        if is_pr:
+            raise SystemExit(f"pwf api: {method} {path} would close PR #{number}. Leave it open and comment why; "
+                             "only a person closes a PR")
+    if (method == "DELETE" and _BRANCH_API.match(route)) or (route.endswith("/graphql") and
+                                                             _CLOSE_QUERY.search(json.dumps(body))):
+        raise SystemExit(f"pwf api: {method} {path} can close an open PR; only a person does that")
 
 
 def worker_env_unset(ctx: Ctx) -> List[str]:
@@ -275,9 +307,81 @@ def plan_put(ctx: Ctx, text: str, summary: str, basis: str = "") -> Plan:
         raise SystemExit("plan rejected:\n  " + "\n  ".join(errors))
     plan.basis = supplied_basis or chain.fingerprint(root, children)
     current = chain.latest_plan(root.comments, ctx.operator)
+    _stamp_carried(ctx, plan, current, root.comments)
     plan.v = current.v + 1 if current else 1
     ctx.forge.comment(ctx.repo, ctx.root, markers.plan_comment(plan, summary or "pworkflow plan updated."))
     return plan
+
+
+def _spent(ctx: Ctx, p: PlanPR, root_comments: List[Any]) -> int:
+    """Failed reviews plan PR `p` has used so far, read from its PR on the forge (0 once it has merged)."""
+    raw = ctx.forge.pr_by_branch(p.repo, ctx.forge.default_branch(p.repo), p.branch)
+    if raw and raw.get("merged"):
+        return 0
+    comments = [chain.comment_from(c) for c in ctx.forge.comments(p.repo, int(raw["number"]))] if raw else []
+    return budget.spent(p, budget.reviews(comments, ctx.operator, p.id),
+                        budget.granted(root_comments, ctx.operator, p.id))
+
+
+def _stamp_carried(ctx: Ctx, plan: Plan, current: Optional[Plan], root_comments: List[Any]) -> None:
+    """Carry failed reviews over to the PRs that take over (budget.py). What the manager wrote in `carried` is ignored."""
+    entries = {p.id: p for p in current.prs} if current else {}
+    earlier = dict(entries)                                   # every id the chain ever planned, its newest entry
+    for c in sorted(root_comments, key=lambda c: c.id, reverse=True):
+        old = markers.plan_from_comment(c.body) if c.user == ctx.operator else None
+        for p in old.prs if old else []:
+            earlier.setdefault(p.id, p)
+    used: Dict[str, int] = {}
+
+    def spent(pid: str) -> int:
+        if pid not in used:
+            used[pid] = _spent(ctx, earlier[pid], root_comments)
+        return used[pid]
+
+    for p in plan.prs:
+        unknown = [r for r in p.replaces if r not in earlier]
+        if unknown:
+            raise SystemExit(f"plan rejected:\n  plan PR {p.id!r}: replaces names unknown PR {unknown[0]!r}")
+        was = earlier.get(p.id)
+        known = set(was.replaces) if was else set()
+        p.carried = (was.carried if was else 0) + sum(spent(r) for r in p.replaces if r not in known)
+        if was and (was.repo, was.branch) != (p.repo, p.branch):      # the old branch's PR is no longer found by this id
+            p.carried = spent(p.id) + p.carried - was.carried
+        p.replaces = list(dict.fromkeys([*(was.replaces if was else []), *p.replaces]))
+    named = {r for p in plan.prs for r in p.replaces} | set(plan.retired)
+    for pid in entries:
+        if plan.get(pid) is None and pid not in named and spent(pid):
+            raise SystemExit(f"plan rejected:\n  {pid} has {spent(pid)} failed review(s) and left the plan. Name it in "
+                             "`replaces` of the PR that takes over its work, or in the top-level `retired` list when "
+                             "nothing does.")
+
+
+def size_ok(ctx: Ctx, pr_id: str, note: str = "") -> None:
+    """The manager accepts an oversized PR as it is, so its review starts."""
+    plan = chain.latest_plan([chain.comment_from(c) for c in ctx.forge.comments(ctx.repo, ctx.root)], ctx.operator)
+    entry = plan.get(pr_id) if plan else None
+    pr = ctx.forge.pr_by_branch(entry.repo, ctx.forge.default_branch(entry.repo), entry.branch) if entry else None
+    if not pr:
+        raise SystemExit(f"no PR for plan id {pr_id}")
+    ctx.forge.comment(entry.repo, int(pr["number"]), f"{markers.fmt('sized', pr=pr_id)}\n"
+                                                     f"Reviewed as one PR: {markers.inert(note).strip() or 'it stays together.'}\n")
+
+
+def grant(ctx: Ctx, pr_id: str, n: int) -> None:
+    """A person allows plan PR `pr_id` `n` more failed reviews and clears the attention it raised."""
+    if os.environ.get("PWF_SNAPSHOT_BASIS"):                  # set for manager sessions only
+        raise SystemExit("pwf grant: only a person grants more failed reviews")
+    if n < 1:
+        raise SystemExit("pwf grant: N must be at least 1")
+    plan = chain.latest_plan([chain.comment_from(c) for c in ctx.forge.comments(ctx.repo, ctx.root)], ctx.operator)
+    entry = plan.get(pr_id) if plan else None
+    if entry is None:
+        raise SystemExit(f"pwf grant: no plan PR {pr_id}")
+    ctx.forge.comment(ctx.repo, ctx.root, f"{markers.fmt('grant', pr=pr_id, n=n)}\n"
+                                          f"Plan PR {pr_id} may fail {n} more reviews.\n")
+    for number in entry.issues:
+        if "pwf/attention" in label_names(ctx.forge.issue(ctx.repo, number)):
+            ctx.forge.remove_label(ctx.repo, number, "pwf/attention")
 
 
 def ack(ctx: Ctx, comment_id: int, note: str = "") -> None:
@@ -294,6 +398,8 @@ def attention(ctx: Ctx, n: int, text: str, notifier: Optional[Notifier] = None) 
 
 
 def memory_issue(ctx: Ctx) -> int:
+    if not ctx.cfg.get("memory_repo"):
+        need_chain(ctx)                                       # personal: the chain's own repository holds its lessons
     return memory.ensure(ctx.forge, ctx.cfg["memory_repo"])
 
 
@@ -478,8 +584,9 @@ def doctor(ctx: Ctx, live: bool = False) -> int:
         check(f"cli {name}", lambda spec=spec: shutil.which(spec["argv"][0]) or _missing(spec["argv"][0]))
         if mcp_warning(spec):
             checks.append((False, f"cli {name} MCP", mcp_warning(spec)))
-    check("memory issue", lambda: ", ".join(f"#{i['number']} {i['state']}" for i in ctx.forge.search_issues(
-        ctx.cfg["memory_repo"], ["pwf/memory"])) or "missing (created on first run)")
+    check("memory issue", lambda: (", ".join(f"#{i['number']} {i['state']}" for i in ctx.forge.search_issues(
+        ctx.cfg["memory_repo"], ["pwf/memory"])) or "missing (created on first run)") if ctx.cfg.get("memory_repo")
+        else "in each chain's root repository")
     if ctx.chain:
         def labels() -> str:
             have = {lab["name"] for lab in ctx.forge.get_all(f"/repos/{ctx.repo}/labels")}

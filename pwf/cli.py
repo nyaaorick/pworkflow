@@ -1,6 +1,6 @@
 """`pwf` command line. Instance: run, status, web, doctor, say, adopt, profile. Manager commands (PWF_CHAIN from the
 environment or --chain): snapshot, api, plan-put, ack, child-new, child-add, attention, memory-add, memory-merge,
-retro-done.
+size-ok, retro-done.
 
 Profiles: `company` (Gitea) and `personal` (GitHub). `--profile` picks one for this command; otherwise $PWF_PROFILE,
 then the profile a chain was started under, then the active profile (`pwf profile use NAME`)."""
@@ -12,7 +12,8 @@ import os
 import sys
 from typing import List, Optional
 
-from . import memory, ops, profiles
+from . import memory, ops, profiles, size
+from .model import Policy
 from .sessions import chain_lock
 
 
@@ -58,6 +59,10 @@ def parser() -> argparse.ArgumentParser:
     say = sub.add_parser("say", help="user insertion: a /pwf comment on the chain root")
     say.add_argument("ref")
     say.add_argument("text")
+    grant = sub.add_parser("grant", help="allow a plan PR more failed reviews (a person's decision)")
+    grant.add_argument("ref")
+    grant.add_argument("pr", help="plan PR id, such as P3")
+    grant.add_argument("n", type=int, help="how many more failed reviews")
     adopt = sub.add_parser("adopt", help="create a chain root blocked by existing Issues (then add pwf/go)")
     adopt.add_argument("repo")
     adopt.add_argument("--title", required=True)
@@ -90,6 +95,9 @@ def parser() -> argparse.ArgumentParser:
     mm = sub.add_parser("memory-merge", help="replace several lessons by one")
     mm.add_argument("ids", type=int, nargs="+")
     mm.add_argument("--text", required=True)
+    so = sub.add_parser("size-ok", help="accept an oversized plan PR as it is, so its review starts")
+    so.add_argument("pr_id")
+    so.add_argument("--note", default="")
     rd = sub.add_parser("retro-done", help="mark a merged plan PR's retrospective done")
     rd.add_argument("pr_id")
     rd.add_argument("--note", default="")
@@ -100,7 +108,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     if args.cmd == "profile":
         return profile_cmd(args)
-    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "launchd") else args.chain
+    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "grant", "launchd") else args.chain
     shadow = bool(getattr(args, "shadow", False) or os.environ.get("PWF_SHADOW"))
     ctx = ops.load(args.config, ref, shadow, profile=args.profile)
     cmd = args.cmd
@@ -112,14 +120,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(ops.adopt(ctx, args.repo, args.title, _issue_list(args.issues), body))
         return 0
     if cmd == "memory-add":
-        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], number, args.text))
         return 0
     if cmd == "memory-merge":
-        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.ids, args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], number, args.ids, args.text))
         return 0
     if cmd == "api":
-        ops.check_api(ctx, args.method, args.path)
         body = json.loads(ops.read_text_arg(args.data)) if args.data else None
+        ops.check_api(ctx, args.method, args.path, body)
         print(json.dumps(ctx.forge.request(args.method.upper(), args.path, body), ensure_ascii=False, indent=1))
         return 0
 
@@ -164,6 +174,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         loop.run_forever(open_ui=sys.platform == "darwin" and not args.no_ui)
         return 0
+    if cmd == "grant":
+        ops.grant(ctx, args.pr, args.n)
+        return 0
     if cmd == "say":
         ops.say(ctx, args.text)
     elif cmd == "snapshot":
@@ -171,6 +184,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif cmd == "plan-put":
         plan = ops.plan_put(ctx, ops.read_text_arg(args.file), args.summary, basis=args.basis or "")
         print(f"plan v{plan.v} posted ({len(plan.prs)} PRs)")
+        policy = Policy(**{k: v for k, v in (ctx.cfg.get("policy") or {}).items() if k in Policy.__dataclass_fields__})
+        for note in size.notes(plan.prs, policy.pr_lines_min, policy.pr_lines_max):
+            print(f"size: {note}")
     elif cmd == "ack":
         ops.ack(ctx, args.comment_id, args.note)
     elif cmd == "child-new":
@@ -179,6 +195,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         ops.child_add(ctx, args.number)
     elif cmd == "attention":
         ops.attention(ctx, args.number, args.text)
+    elif cmd == "size-ok":
+        ops.size_ok(ctx, args.pr_id, args.note)
     elif cmd == "retro-done":
         ops.retro_done(ctx, args.pr_id, args.note)
     return 0

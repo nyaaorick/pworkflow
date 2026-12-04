@@ -9,6 +9,9 @@ Crossglide #5 was paused on December 2, 2026. Its local LaunchAgent was unloaded
 - Publish and verify each successor in order. Ship GPUI input switching in 0.1.3 ([#2](https://github.com/nyaaorick/crossglide/issues/2)), physical LAN discovery and reconnect in 0.1.4 ([#14](https://github.com/nyaaorick/crossglide/issues/14)), and LAN device selection and Clash Verge TUN direct connection in 0.1.5 ([#8](https://github.com/nyaaorick/crossglide/issues/8)). AirPlay follows the 0.1.5 upgrade, with mirroring in 0.1.6 and separate-display support in 0.1.7.
 - Publish eligible native installers and their matching automatic update metadata with the same [Release](https://github.com/nyaaorick/crossglide/issues/7). The existing personal channel uses its approved signed-source releases. Public packaging still needs the build-specific checks. [PR #66](https://github.com/nyaaorick/crossglide/pull/66) preserves the submitted Windows product identity work and its pending native packaging evidence.
 - A passing independent review (PASS or CONDITIONAL) carries over to later commits and PR description edits within the same attempt. The runner checks each new head and base with Crossglide’s configured local CI command before merging. A local CI failure goes to the repair worker with the command output. After a failed independent review, the worker records its response to each blocker. The next reviewer receives those findings and the response and reviews the diff from the failed head to the repaired head.
+- On the next managed delivery, the personal runner supplies `docs/review.py` if the project lacks it. The review uses
+  the committed base version or the shipped default. Required observations from unavailable devices go to the Issue
+  under `pwf/attention`.
 
 ## Restore the workflow
 

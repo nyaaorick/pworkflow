@@ -37,16 +37,19 @@ class Privileged:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def publish_review(self, repo: str, pr_number: int, issues: List[int], plan_id: str, sha: str,
-                       verdict: str, attempt: int, conclusion_md: str, spec: str = "", reviewed: str = "") -> None:
+                       verdict: str, attempt: int, conclusion_md: str, spec: str = "", reviewed: str = "",
+                       action: str = "", scope: str = "") -> None:
         """Conclusion on each delivered Issue first, then on the PR with the marker (the marker is the commit point).
-        `spec`: the Spec SHA the decision was made under."""
+        `spec`: the Spec SHA the decision was made under; `action`: a FAIL's next step when it is not a plain fix;
+        `scope`: budget.scope of the Issues it was judged against."""
         conclusion_md = markers.inert(conclusion_md)
         conclusion_md = (markers.gitea_refs(conclusion_md) if self.platform == "gitea"
                          else markers.no_mentions(conclusion_md))
         spec_note = f", Spec `{spec[:10]}`" if spec else ""
         head = f"**pworkflow review: {VERDICT_LABELS[verdict]}** (PR #{pr_number}, head `{sha[:10]}`{spec_note})\n\n"
         self._record("publish_review", repo=repo, pr=pr_number, plan_id=plan_id, sha=sha, verdict=verdict,
-                     attempt=attempt, **({"spec": spec} if spec else {}), **({"reviewed": reviewed} if reviewed else {}))
+                     attempt=attempt, **({"spec": spec} if spec else {}), **({"reviewed": reviewed} if reviewed else {}),
+                     **({"action": action} if action else {}))
         if self.shadow:
             return
         for n in issues:
@@ -56,6 +59,10 @@ class Privileged:
             fields["spec"] = spec
         if reviewed:
             fields["reviewed"] = reviewed
+        if action:
+            fields["action"] = action
+        if scope:
+            fields["scope"] = scope
         mark = markers.fmt("review", **fields)
         self.forge.comment(repo, pr_number, f"{mark}\n{head}{conclusion_md}")
 

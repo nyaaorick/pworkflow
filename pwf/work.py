@@ -26,6 +26,10 @@ import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import size
+
+PROJECT_GATE = "spec/review.py"         # optional: a project with checks of its own; pworkflow's is the default
+SPEC_FOLDERS = ("spec", "docs")          # a project keeps its Spec in spec/; docs/ is where older ones still have it
 GIT_TIMEOUT = 900            # seconds; a hung fetch must not block the loop forever
 SPEC_ROOT_FILES = ("AGENTS.md", "CLAUDE.md", "README.md")   # copied beside an in-repository Spec
 
@@ -100,6 +104,10 @@ class WorkError(RuntimeError):
         super().__init__(f"{self.cmd} failed ({returncode}): {self.stderr}")
 
 
+class SpecMissing(WorkError):
+    """The repository has no such Spec directory at that commit."""
+
+
 class Work:
     def __init__(self, root, git_base_url: str, namespace: str = "", qualify_owner: bool = False,
                  env: Optional[Dict[str, str]] = None, partial: bool = True):
@@ -111,6 +119,7 @@ class Work:
         self.qualify_owner = qualify_owner
         self.env = dict(env or {})
         self.partial = partial
+        self._sizes: Dict[Tuple[str, str, str], int] = {}
 
     # -- paths -----------------------------------------------------------------------------------------------------
     @staticmethod
@@ -316,6 +325,37 @@ class Work:
         names = self._git(["diff", "--name-only", "-z", mine, "HEAD"], path)
         return [name for name in names.split("\0") if name]
 
+    def code_lines(self, path, base: str = "origin/main") -> int:
+        """The size of the branch (size.py): changed lines without tests, documentation, lock and generated files."""
+        mine, head = self._git(["merge-base", base, "HEAD"], path), self.head(path)
+        key = (str(path), mine, head)
+        if key not in self._sizes:
+            total, rust = 0, []
+            for name, n in size.numstat(self._git(["diff", "--numstat", "-z", "-M", mine, head], path)):
+                if size.counts(name):
+                    total += n
+                    if name.endswith(".rs"):
+                        rust.append(name)
+            if rust:
+                diff = self._git(["-c", "core.quotePath=false", "diff", "-U0", "-M", "--no-prefix", "--no-color",
+                                  "--no-ext-diff", mine, head], path)
+
+                def read(side: str, name: str) -> str:
+                    done = self._run(["show", f"{mine if side == 'old' else head}:{name}"], path)
+                    return done.stdout if done.returncode == 0 else ""
+                total -= size.rust_test_lines(diff, set(rust), read)
+            self._sizes[key] = total
+        return self._sizes[key]
+
+    def project_review_source(self, checkout: Path, base: str) -> Optional[bytes]:
+        entry = self._git(["ls-tree", base, "--", PROJECT_GATE], checkout)
+        if not entry:
+            return None
+        mode, kind, obj = entry.split("\t", 1)[0].split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError(f"{PROJECT_GATE} at {base} must be a regular Python file")
+        return self._cat_blobs(checkout, [obj])[0]
+
     def push(self, path, branch: str, repo: Optional[str] = None) -> None:
         """Push HEAD to `branch` without forcing (a rejection raises), then refresh `origin/<branch>`."""
         self._check_branch(branch)
@@ -349,7 +389,22 @@ class Work:
             self._git(["worktree", "add", "--detach", str(path), sha], clone)
             return path
 
-    def spec_snapshot(self, repo: str, sha: str, spec_dir: str) -> Path:
+    def spec_folder_snapshot(self, repo: str, sha: str, spec_dir: str) -> Path:
+        """`spec_snapshot` of a project that keeps its Spec in `spec/`, or has yet to move it there, or moved it since
+        the chain started: `spec/` once it holds rules (`.md` files), else `docs/`, else the root files alone, so the
+        first PR can create `spec/`. Any other configured directory must exist."""
+        if spec_dir not in SPEC_FOLDERS:
+            return self.spec_snapshot(repo, sha, spec_dir)
+        for folder in SPEC_FOLDERS:
+            try:
+                path = self.spec_snapshot(repo, sha, folder)
+            except SpecMissing:
+                continue
+            if folder == "docs" or any((path / folder).rglob("*.md")):
+                return path
+        return self.spec_snapshot(repo, sha, spec_dir, required=False)
+
+    def spec_snapshot(self, repo: str, sha: str, spec_dir: str, required: bool = True) -> Path:
         """A read-only copy of a Spec kept inside a repository: `spec_dir` and the root's SPEC_ROOT_FILES at `sha`,
         nothing else (no worktree, no checkout of the code). Read from Git's objects, so `export-ignore` attributes
         cannot drop a file; symbolic links and submodules are left out. Made once per (sha, dir)."""
@@ -374,8 +429,8 @@ class Work:
                 if kind == "blob" and mode in ("100644", "100755") and not any(
                         x in ("", ".", "..", ".git") for x in parts):
                     blobs.append((name, obj))
-            if not any(name.startswith(folder + "/") for name, _ in blobs):
-                raise WorkError(["ls-tree", sha, folder], f"{repo} has no {folder}/ at {sha[:12]}")
+            if required and not any(name.startswith(folder + "/") for name, _ in blobs):
+                raise SpecMissing(["ls-tree", sha, folder], f"{repo} has no {folder}/ at {sha[:12]}")
             data = self._cat_blobs(clone, [obj for _, obj in blobs])
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
             shutil.rmtree(tmp, ignore_errors=True)
