@@ -22,7 +22,7 @@ import subprocess
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .model import Session
 
@@ -36,6 +36,7 @@ EXIT_STOPPED = -15
 
 _MARKER = "pwf-session"                      # $0 of the wrapper shell; lets us recognise our own processes
 _SCRIPT = '{cmd} < "$1" > "$2" 2>&1; echo $? > "$3"'
+_SCRIPT_PRE = '{pre} > "$2" 2>&1 < /dev/null; {cmd} < "$1" >> "$2" 2>&1; echo $? > "$3"'   # a fixed step first
 _PROMPT_ARG = '"$(cat "$1")"'                 # the `{prompt}` template token: the prompt file's text
 MAX_PROMPT_ARG = 120_000                     # bytes; Linux refuses one argument over 128 KiB ("Argument list too long", exit 126)
 _PROMPT_FILE = ("Your complete task is in the file {path} . It is too long for the command line. Read the whole file first, "
@@ -293,7 +294,10 @@ class Sessions:
 
     # -- life cycle ------------------------------------------------------------------------------------------------
     def spawn(self, key: str, role: str, pr: str, attempt: int, cwd, prompt: str, timeout: float, cli: str = "",
-              model: str = "", kind: str = "", env: Optional[Dict[str, str]] = None) -> Optional[Session]:
+              model: str = "", kind: str = "", env: Optional[Dict[str, str]] = None,
+              pre: Optional[List[str]] = None, unset: Sequence[str] = ()) -> Optional[Session]:
+        """`pre`: a command run in `cwd` before the CLI, inside the same session (timeout and stop cover both);
+        its exit code is ignored, its output starts the log. `unset`: variables the session must not inherit."""
         state = self._load()
         if key in state["running"]:
             raise ValueError(f"session {key!r} is already running")
@@ -312,11 +316,14 @@ class Sessions:
         long = len(prompt.encode("utf-8")) > MAX_PROMPT_ARG
         arg = shlex.quote(_PROMPT_FILE.format(path=prompt_file.resolve())) if long else _PROMPT_ARG
         cmd = " ".join(arg if token == "{prompt}" else shlex.quote(token) for token in argv)
+        script = (_SCRIPT_PRE.format(pre=" ".join(shlex.quote(str(t)) for t in pre), cmd=cmd) if pre
+                  else _SCRIPT.format(cmd=cmd))
         proc = subprocess.Popen(
-            ["/bin/sh", "-c", _SCRIPT.format(cmd=cmd), _MARKER,
+            ["/bin/sh", "-c", script, _MARKER,
              str(prompt_file), str(log_file), str(exit_file)],
             cwd=str(cwd), start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, env={**os.environ, **(env or {}), "PWF_SESSION": key})
+            stderr=subprocess.DEVNULL,
+            env={**{k: v for k, v in os.environ.items() if k not in set(unset)}, **(env or {}), "PWF_SESSION": key})
         session = Session(key=key, role=role, pr=pr, attempt=attempt, cli=choice["cli"], model=choice["model"],
                           pid=proc.pid, started=started, timeout=float(timeout), log=str(log_file),
                           exitfile=str(exit_file), cwd=str(cwd), kind=kind)

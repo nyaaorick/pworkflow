@@ -1,6 +1,9 @@
 """Hidden markers that carry facts Gitea has no field for: `<!-- pwf:KIND k=v k=v -->`.
 
-Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator.
+Kinds (plan.md, "Gitea conventions"): plan, taken, review, repair, rerun, refire, retro, ack, condition, operator,
+grant (on the root: a person adds failed reviews to a PR's budget), sized (on the PR: the manager accepts its size).
+In the chain root's body: language (`lang=en`, `zh` or `en+zh`; prompts.chain_language) and attention (`mode=off`: the
+manager may not hand decisions to the user; no_attention).
 Only comments written by the operator login count; others may forge markers (state/chain filter by author).
 """
 from __future__ import annotations
@@ -8,13 +11,11 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from .model import Comment, Plan
+from .model import Comment, Plan, PlanPR
 
 _MARK = re.compile(r"<!--\s*pwf:([a-z][a-z-]*)((?:\s+[A-Za-z_]+=[^\s<>]*)*)\s*-->")
 _FIELD = re.compile(r"([A-Za-z_]+)=([^\s<>]*)")
 _PLAN_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
-
-
 def fmt(kind: str, /, **fields: object) -> str:
     if not re.fullmatch(r"[a-z][a-z-]*", kind):
         raise ValueError(f"bad marker kind {kind!r}")
@@ -90,16 +91,35 @@ def gitea_refs(text: str) -> str:
     return "".join(out)
 
 
+_MENTION = re.compile(r"(?<![\w`/.@-])@(?=[A-Za-z0-9][A-Za-z0-9-]*)")
+
+
+def no_mentions(text: str) -> str:
+    """Agent text posted on GitHub must not ping anyone: `@name` gets a zero-width space after the `@`."""
+    return _MENTION.sub("@\u200b", text or "")
+
+
 def plan_comment(plan: Plan, summary: str) -> str:
     """Root comment holding a plan: marker, human summary (Chinese), JSON block."""
     return f"{fmt('plan', v=plan.v)}\n{inert(summary).strip()}\n\n```json\n{plan.to_json()}\n```\n"
 
 
+_SUPERSEDED = ("_Superseded: cut to each PR's lineage to keep this Issue small; the full plan is in the edit history._ ／ "
+               "_已被后续计划取代：只保留各 PR 的来历，完整计划见编辑历史。_")
+
+
 def superseded_plan(body: str) -> str:
-    """A plan comment without its JSON block: marker and summary stay, Gitea keeps the edit history."""
-    head = (body or "").split("```json", 1)[0].rstrip()
-    return (f"{head}\n\n_Superseded: the full plan JSON was removed to keep this Issue small; see the edit history._ ／ "
-            "_已被后续计划取代，完整 JSON 已移除，见编辑历史。_\n")
+    """An old plan comment cut to what later plans still read (ops._stamp_carried): each PR's id, repository, Issues,
+    branch, title, `replaces` and `carried`, and the plan's `retired`. Marker and summary stay; the forge keeps the edit
+    history. Cutting a cut comment changes nothing; a comment that holds no plan comes back as it is."""
+    plan = plan_from_comment(body)
+    if plan is None:
+        return body
+    head = body.split("```json", 1)[0].rstrip().split("\n\n" + _SUPERSEDED, 1)[0]
+    lineage = Plan(prs=[PlanPR(id=p.id, repo=p.repo, issues=p.issues, branch=p.branch, title=p.title,
+                               replaces=p.replaces, carried=p.carried) for p in plan.prs],
+                   parallel=plan.parallel, basis=plan.basis, v=plan.v, retired=plan.retired)
+    return f"{head}\n\n{_SUPERSEDED}\n\n```json\n{lineage.to_json()}\n```\n"
 
 
 def plan_from_comment(body: str) -> Optional[Plan]:
@@ -115,17 +135,6 @@ def plan_from_comment(body: str) -> Optional[Plan]:
         return None
 
 
-def root_flag(body: str, kind: str, field: str) -> str:
-    """One field of the first `<!-- pwf:KIND field=value -->` in a root Issue body, or "" without one."""
-    for m in _MARK.finditer(body or ""):
-        if m.group(1) == kind:
-            for pair in m.group(2).split():
-                key, _, value = pair.partition("=")
-                if key == field:
-                    return value
-    return ""
-
-
 def no_attention(body: str) -> bool:
     """`<!-- pwf:attention mode=off -->` on the root: the manager may not hand a decision to the user."""
-    return root_flag(body, "attention", "mode") == "off"
+    return any(kind == "attention" and fields.get("mode") == "off" for kind, fields in parse(body))

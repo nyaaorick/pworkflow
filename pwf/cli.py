@@ -1,6 +1,9 @@
-"""`pwf` command line. Instance: run, status, web, doctor, say, adopt. Manager commands (PWF_CHAIN from the
+"""`pwf` command line. Instance: run, status, web, doctor, say, adopt, profile. Manager commands (PWF_CHAIN from the
 environment or --chain): snapshot, api, plan-put, ack, child-new, child-add, attention, memory-add, memory-merge,
-retro-done."""
+size-ok, retro-done.
+
+Profiles: `company` (Gitea) and `personal` (GitHub). `--profile` picks one for this command; otherwise $PWF_PROFILE,
+then the profile a chain was started under, then the active profile (`pwf profile use NAME`)."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +12,8 @@ import os
 import sys
 from typing import List, Optional
 
-from . import memory, ops
+from . import memory, ops, profiles, size
+from .model import Policy
 from .sessions import chain_lock
 
 
@@ -33,21 +37,32 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pwf", description=__doc__)
     ap.add_argument("--config", help="config file (default: $PWF_CONFIG or <pworkflow>/config.json)")
     ap.add_argument("--chain", help="Owner/Repo#N (default: $PWF_CHAIN)")
+    ap.add_argument("--profile", choices=sorted(profiles.PLATFORMS),
+                    help="company (Gitea) or personal (GitHub); default: the chain's own profile, else the active one")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run one chain instance until its root closes")
     run.add_argument("ref")
     run.add_argument("--shadow", action="store_true", help="record privileged writes instead of sending them")
     run.add_argument("--once", action="store_true", help="one tick, then exit")
+    run.add_argument("--no-ui", action="store_true", help="skip starting and opening the macOS status panel")
     sub.add_parser("status", help="read-only: snapshot, local facts, the actions a tick would take").add_argument("ref")
     web = sub.add_parser("web", help="status panel on 127.0.0.1: topology, sessions, pause/resume button")
     web.add_argument("ref")
     web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--no-open", action="store_true", help="serve without opening the macOS browser")
+    prof = sub.add_parser("profile", help="show the profiles, or `use NAME` to switch the active one")
+    prof.add_argument("action", nargs="?", choices=("show", "use"), default="show")
+    prof.add_argument("name", nargs="?", choices=sorted(profiles.PLATFORMS))
     sub.add_parser("doctor", help="environment checks (read-only)").add_argument(
         "--live", action="store_true", help="also run each configured CLI and model once with a one-line prompt")
     say = sub.add_parser("say", help="user insertion: a /pwf comment on the chain root")
     say.add_argument("ref")
     say.add_argument("text")
+    grant = sub.add_parser("grant", help="allow a plan PR more failed reviews (a person's decision)")
+    grant.add_argument("ref")
+    grant.add_argument("pr", help="plan PR id, such as P3")
+    grant.add_argument("n", type=int, help="how many more failed reviews")
     adopt = sub.add_parser("adopt", help="create a chain root blocked by existing Issues (then add pwf/go)")
     adopt.add_argument("repo")
     adopt.add_argument("--title", required=True)
@@ -80,6 +95,9 @@ def parser() -> argparse.ArgumentParser:
     mm = sub.add_parser("memory-merge", help="replace several lessons by one")
     mm.add_argument("ids", type=int, nargs="+")
     mm.add_argument("--text", required=True)
+    so = sub.add_parser("size-ok", help="accept an oversized plan PR as it is, so its review starts")
+    so.add_argument("pr_id")
+    so.add_argument("--note", default="")
     rd = sub.add_parser("retro-done", help="mark a merged plan PR's retrospective done")
     rd.add_argument("pr_id")
     rd.add_argument("--note", default="")
@@ -88,9 +106,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
-    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "launchd") else args.chain
+    if args.cmd == "profile":
+        return profile_cmd(args)
+    ref = getattr(args, "ref", None) if args.cmd in ("run", "status", "web", "say", "grant", "launchd") else args.chain
     shadow = bool(getattr(args, "shadow", False) or os.environ.get("PWF_SHADOW"))
-    ctx = ops.load(args.config, ref, shadow)
+    ctx = ops.load(args.config, ref, shadow, profile=args.profile)
     cmd = args.cmd
 
     if cmd == "doctor":
@@ -100,13 +120,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(ops.adopt(ctx, args.repo, args.title, _issue_list(args.issues), body))
         return 0
     if cmd == "memory-add":
-        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.add(ctx.forge, ctx.cfg["memory_repo"], number, args.text))
         return 0
     if cmd == "memory-merge":
-        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], ops.memory_issue(ctx), args.ids, args.text))
+        number = ops.memory_issue(ctx)
+        print(memory.merge(ctx.forge, ctx.cfg["memory_repo"], number, args.ids, args.text))
         return 0
     if cmd == "api":
         body = json.loads(ops.read_text_arg(args.data)) if args.data else None
+        ops.check_api(ctx, args.method, args.path, body)
         print(json.dumps(ctx.forge.request(args.method.upper(), args.path, body), ensure_ascii=False, indent=1))
         return 0
 
@@ -125,7 +148,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if cmd == "web":
         from .web import serve
-        serve(ctx, args.port)
+        serve(ctx, args.port, open_ui=sys.platform == "darwin" and not args.no_open)
         return 0
     if cmd in ("run", "status"):
         from .loop import Loop
@@ -133,7 +156,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if cmd == "status":
             snap, local, actions = loop.preview()
             plan = snap.plan
-            print(f"{snap.root.ref} {snap.root.title} [{snap.root.state}] labels={snap.root.labels}")
+            print(f"{snap.root.ref} {snap.root.title} [{snap.root.state}] labels={snap.root.labels} "
+                  f"profile={ctx.profile} ({ctx.forge_name})")
             print(f"children: {', '.join(f'#{n}({i.state})' for n, i in sorted(snap.children.items())) or '-'}")
             print(f"plan: v{plan.v}, {len(plan.prs)} PRs, basis {'current' if plan.basis == snap.fingerprint else 'stale'}"
                   if plan else "plan: none")
@@ -145,9 +169,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.once:
             with chain_lock(loop.rundir):
+                loop.bind()
                 loop.tick()
             return 0
-        loop.run_forever()
+        loop.run_forever(open_ui=sys.platform == "darwin" and not args.no_ui)
+        return 0
+    if cmd == "grant":
+        ops.grant(ctx, args.pr, args.n)
         return 0
     if cmd == "say":
         ops.say(ctx, args.text)
@@ -156,6 +184,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif cmd == "plan-put":
         plan = ops.plan_put(ctx, ops.read_text_arg(args.file), args.summary, basis=args.basis or "")
         print(f"plan v{plan.v} posted ({len(plan.prs)} PRs)")
+        policy = Policy(**{k: v for k, v in (ctx.cfg.get("policy") or {}).items() if k in Policy.__dataclass_fields__})
+        for note in size.notes(plan.prs, policy.pr_lines_min, policy.pr_lines_max):
+            print(f"size: {note}")
     elif cmd == "ack":
         ops.ack(ctx, args.comment_id, args.note)
     elif cmd == "child-new":
@@ -164,8 +195,42 @@ def main(argv: Optional[List[str]] = None) -> int:
         ops.child_add(ctx, args.number)
     elif cmd == "attention":
         ops.manager_attention(ctx, args.number, args.text)
+    elif cmd == "size-ok":
+        ops.size_ok(ctx, args.pr_id, args.note)
     elif cmd == "retro-done":
         ops.retro_done(ctx, args.pr_id, args.note)
+    return 0
+
+
+def profile_cmd(args) -> int:
+    """`pwf profile [show]`: the active profile, each configured profile and its local chains. `pwf profile use
+    NAME`: switch the active profile; running chains keep theirs."""
+    path, cfg = ops.read_config(args.config)
+    try:
+        if args.action == "use":
+            if not args.name:
+                raise SystemExit("pwf profile use: name company or personal")
+            profiles.set_active(ops.HOME, args.name, cfg)
+            print(f"active profile: {args.name} (chains already started keep their own profile)")
+            return 0
+    except profiles.ProfileError as exc:
+        raise SystemExit(f"pwf: {exc}") from None
+    current = profiles.active(ops.HOME, cfg)
+    print(f"active profile: {current}  (config {path})")
+    for name in profiles.PLATFORMS:
+        try:
+            eff = profiles.effective(cfg, name)
+            default = profiles.spec_of(eff, "")
+            detail = (f"{eff['platform']}, Spec {profiles.spec_label(default)}, "
+                      f"state {profiles.state_dir(ops.HOME, eff)}")
+            own = {r: profiles.spec_of(eff, r) for r in sorted(eff.get("repos") or {})}
+            detail += "".join(f"\n    Spec for {r}: {profiles.spec_label(s)}" for r, s in own.items()
+                              if s != default)
+        except profiles.ProfileError as exc:
+            detail = f"not usable: {exc}"
+        print(f"{'*' if name == current else ' '} {name}: {detail}")
+        for c in profiles.local_chains(cfg, ops.HOME, name):
+            print(f"    {c['ref']}{' (running)' if c['running'] else ''}")
     return 0
 
 

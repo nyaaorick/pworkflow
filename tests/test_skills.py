@@ -44,6 +44,12 @@ class SkillsTest(unittest.TestCase):
                 lines = len(text.splitlines())
                 self.assertLess(lines, MAX_LINES, f"{lines} lines")
 
+    def test_no_skill_tells_the_manager_to_close_a_pr(self):
+        for name in ("pwf-plan", "pwf-triage"):
+            text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("Never close a PR; only a person does.", text)
+            self.assertNotRegex(text, r"close (it|its open PR) with a comment")
+
     def test_notice_keeps_both_licenses(self):
         text = (SKILLS / "NOTICE").read_text(encoding="utf-8")
         self.assertEqual(text.count("Permission is hereby granted"), 2)

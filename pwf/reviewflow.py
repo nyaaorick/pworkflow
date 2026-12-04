@@ -1,4 +1,4 @@
-"""Bridge to the Spec `review` skill (plan decision D3).
+"""Bridge to the Spec `review` skill (plan decision D3), and the personal profile's local review.
 
 The skill's own script does the validating: `prepare` renders the reviewer's instructions from a request file,
 `conclude` checks a reviewer's report against that request. This module only builds the request, runs the script
@@ -13,9 +13,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Union
+from typing import Any, Dict, List, Sequence, Tuple, Union
 
+from . import budget, personal_review
+from .work import SPEC_FOLDERS
+
+DEFAULT_GATE = Path(personal_review.__file__)
 SCRIPT = "skills/review/scripts/review.py"
 TITLE_MAX = 100
 TIMEOUT = 120                      # seconds; the script only reads small files
@@ -47,10 +52,14 @@ def build_request(issue: Union[str, Sequence[str]], spec_sha: str, acceptance: s
 
 
 def _run(spec_tree: Any, *args: Any) -> str:
-    script = Path(spec_tree) / SCRIPT
+    return _run_script(Path(spec_tree) / SCRIPT, *args)
+
+
+def _run_script(script: Path, *args: Any, env=None, cwd=None) -> str:
     cmd = [sys.executable or "python3", "-I", str(script)] + [str(a) for a in args]
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT, check=False)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT,
+                              check=False, env=env, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReviewInvalid(f"cannot run {script}: {exc}") from exc
     out = proc.stdout.decode("utf-8", "replace")
@@ -58,6 +67,17 @@ def _run(spec_tree: Any, *args: Any) -> str:
         err = proc.stderr.decode("utf-8", "replace").strip()
         raise ReviewInvalid(err or out.strip() or f"{script.name} exited with status {proc.returncode}")
     return out
+
+
+def project_gate(source: bytes, command: str, request: Path, checkout: Path, env: dict, *args: Path) -> str:
+    """Execute a fresh trusted copy. The worktree and reviewer-writable files never supply executable code."""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "review.py"
+        script.write_bytes(source)
+        result = _run_script(script, command, request, *args, cwd=checkout, env=env)
+    if command == "prepare" and not result.strip():
+        raise ReviewInvalid("the review script's prepare produced no instructions")
+    return result.strip()
 
 
 def prepare(spec_tree: Any, request_path: Any) -> str:
@@ -111,6 +131,19 @@ def load_conditions(path: Any) -> List[Dict[str, str]]:
     return out
 
 
+def load_action(path: Any) -> Tuple[str, str]:
+    """A failed review's next step and why, from the reviewer's action file: ("fix", "") when it is absent or unusable,
+    so a malformed file costs a repair and never a whole review."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "fix", ""
+    if not isinstance(value, dict) or value.get("action") not in budget.ACTIONS:
+        return "fix", ""
+    reason = value.get("reason")
+    return value["action"], " ".join(reason.split())[:600] if isinstance(reason, str) else ""
+
+
 def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
     """PASS, CONDITIONAL or FAIL for a validated report and the reviewer's conditions. Accepts the `conclude`
     envelope as well as the bare report."""
@@ -120,3 +153,83 @@ def verdict(report: Dict[str, Any], conditions: List[Dict[str, str]]) -> str:
     if report.get("acceptance") != "met" or not isinstance(blockers, list) or blockers:
         return "FAIL"
     return "CONDITIONAL" if conditions else "PASS"
+
+
+# ---- personal profile: local verification and an independent review against the personal Spec ------------------
+#
+# The personal Spec need not ship Spec's review skill, so pworkflow owns this schema. The request names the reviewed
+# head and Spec SHA; the report must repeat both, so a report is bound to exactly one PR head and one Spec version.
+
+
+GUIDANCE = ("AGENTS.md", "CLAUDE.md", "README.md", "docs/collaboration/workflow.md", "skills/review/SKILL.md",
+            "skills/start-task/SKILL.md", "skills/fix-bug/SKILL.md", "skills/finish-task/SKILL.md")
+
+
+def local_request(issue: Union[str, Sequence[str]], spec_repo: str, spec_sha: str, acceptance: str, number: int,
+                  base_sha: str, head_sha: str, spec_dir: str = "") -> Dict[str, Any]:
+    if not head_sha or not spec_sha:
+        raise ReviewInvalid("a local review needs the PR head and the Spec SHA")
+    out = {"ISSUE": issue_ref(issue), "SPEC_REPO": spec_repo, "SPEC_SHA": spec_sha, "PR": int(number),
+           "BASE_SHA": base_sha, "HEAD_SHA": head_sha, "ACCEPTANCE": acceptance, "PROFILE": "personal", "PURPOSE": "independent"}
+    if spec_dir:
+        out["SPEC_DIR"] = spec_dir
+    return out
+
+
+def spec_folder(spec_tree: Any, want: str) -> str:
+    """The Spec directory the copy at `spec_tree` really holds (work.spec_folder_snapshot copies one)."""
+    if want not in SPEC_FOLDERS:
+        return want
+    return next((f for f in SPEC_FOLDERS if (Path(spec_tree) / f).is_dir()), want)
+
+
+def review_rules(spec_tree: Any, folder: str) -> str:
+    """The project's review rules: `REVIEW.md` of the Spec this work was claimed under, "" without one."""
+    path = Path(spec_tree) / folder / "REVIEW.md"
+    return path.read_text(encoding="utf-8").strip() if folder and path.is_file() else ""
+
+
+def dir_guidance(spec_tree: Any, spec_dir: str) -> List[str]:
+    """A Spec kept in a repository's `spec_dir` (work.spec_snapshot): the root's AGENTS.md, CLAUDE.md and README.md
+    as they were at that commit, then every Markdown file of the directory, in path order."""
+    root = Path(spec_tree)
+    found = [str(root / rel) for rel in ("AGENTS.md", "CLAUDE.md", "README.md") if (root / rel).is_file()]
+    return found + sorted(str(p) for p in (root / spec_dir).rglob("*.md") if p.is_file())
+
+
+def local_guidance(spec_tree: Any) -> List[str]:
+    """The guidance files the personal Spec at `spec_tree` has, in reading order, plus every other skill."""
+    root = Path(spec_tree)
+    found = [str(root / rel) for rel in GUIDANCE if (root / rel).is_file()]
+    found += sorted(str(p) for p in root.glob("skills/*/SKILL.md") if str(p) not in found)
+    return found
+
+
+def _load(path: Any, what: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ReviewInvalid(f"{what} missing: {path}") from None
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise ReviewInvalid(f"{what} unreadable: {exc}") from None
+
+
+def conclude_local(request_path: Any, report_path: Any) -> Dict[str, Any]:
+    """Validate the independent review for its requested head and Spec."""
+    req, rep = _load(request_path, "request"), _load(report_path, "report")
+    try:
+        personal_review.validate(req, rep)
+    except ValueError as exc:
+        raise ReviewInvalid(str(exc)) from exc
+    return {"verdict": rep["verdict"], "report": rep, "blockers": rep["blockers"]}
+
+
+def local_markdown(request: Dict[str, Any], result: Dict[str, Any]) -> str:
+    rep = result["report"]
+    lines = ["### Review result", "", f"- Verdict: {result['verdict']}",
+             f"- Reviewed head: `{request['HEAD_SHA']}`",
+             f"- Spec: `{request.get('SPEC_REPO', '')}` @ `{request['SPEC_SHA']}`",
+             "", rep["summary"].strip()]
+    lines += ["", "### Blockers"] + ([f"- {b}" for b in result["blockers"]] or ["- None"])
+    lines += ["", "### Evidence"] + [f"- {e}" for e in rep["evidence"]]
+    return "\n".join(lines) + "\n"

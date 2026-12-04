@@ -5,17 +5,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import traceback
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from . import chain, markers, memory, ops, prompts, reviewflow, state
-from .act import Privileged
+from . import budget, chain, intake, markers, memory, ops, profiles, prompts, reviewflow, state, verify
+from .act import PENDING, Privileged
 from .forge import ForgeError
 from .model import LABELS, Action, LocalFacts, PlanPR, Policy, PullRequest, Snapshot, failure_key
 from .notify import Notifier
@@ -25,7 +27,7 @@ from .work import WorkError
 _LOG_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 _LOG_FAIL = re.compile(r"^\s*not ok\b|##\[error\]|npm ERR!|Traceback \(most recent|^\s*(Error|FAIL)\b|"
                        r"Process completed with exit code [1-9]")
-_RUN_JOB = re.compile(r"/actions/runs/(\d+)/jobs/(\d+)/?$")
+_RUN_JOB = re.compile(r"/actions/runs/(\d+)/jobs?/(\d+)/?$")     # Gitea `/jobs/J`, GitHub `/job/J`
 _CTX_EVENT = re.compile(r"\s+\([^()]*\)$")
 _INFRA_LOG = re.compile(
     r"all predefined address pools have been fully subnetted"
@@ -113,7 +115,18 @@ def _inspect_ci_failures(forge, repo: str, sha: str) -> Tuple[bool, List[int], L
             raw_log = ""
             excerpt = f"(log unavailable: {exc})"
         details += f"\n\nLog excerpt of {s.get('context')} (job {job_id}):\n{excerpt}"
-        if not is_infra_ci_failure(raw_log, steps):
+        if is_infra_ci_failure(raw_log, steps):
+            continue
+        assignment_error = ""
+        inspect_assignment = getattr(forge, "runner_assignment_failure", None)
+        if not raw_log.strip() and job and str(job.get("id")) == str(job_id) and callable(inspect_assignment):
+            try:
+                assignment_error = inspect_assignment(repo, job)
+            except (ForgeError, OSError):
+                pass  # An unavailable annotation cannot establish the failure was infrastructure.
+        if assignment_error:
+            details += f"\nGitHub check annotation: {assignment_error}"
+        else:
             all_infra = False
     return all_infra and bool(run_ids), run_ids, sorted(job_ids), details
 
@@ -135,21 +148,12 @@ def ci_excerpt(log: str, budget: int = 12000) -> str:
     return text if len(text) <= budget else text[:budget // 2] + "\n…\n" + text[-budget // 2:]
 
 
-REPAIR_CN = {"review": "审查意见", "ci": "CI 失败", "conflict": "与 main 冲突"}
-WHY_CN = {"pr-closed": "PR 被关闭", "foreign-push": "分支上有他人的提交"}
+REPAIR_REASONS = {"review": "review findings", "ci": "CI failure", "conflict": "a conflict with the default branch"}
+HANDBACK_REASONS = {"pr-closed": "the PR was closed", "foreign-push": "someone else pushed to the branch"}
 TICK_ERRORS = (ForgeError, WorkError, reviewflow.ReviewInvalid, OSError, ValueError, KeyError)
 
 
-def _partial_issues(snap: Optional[Snapshot], p: PlanPR) -> Set[int]:
-    """Issues shared by `p` and at least one other unmerged PR in the plan (must not carry `Closes #n`)."""
-    if not snap or not snap.plan:
-        return set()
-    out: Set[int] = set()
-    for n in p.issues:
-        others = [q for q in snap.plan.prs if q.id != p.id and n in q.issues]
-        if any(not (snap.prs.get(q.id) and snap.prs[q.id].merged) for q in others):
-            out.add(n)
-    return out
+_partial_issues = budget.partial_issues
 
 
 class Loop:
@@ -158,16 +162,21 @@ class Loop:
                  disk_free: Optional[Callable[[Path], int]] = None):
         self.ctx, self.cfg, self.clock = ctx, ctx.cfg, clock
         self.rundir = ctx.rundir
-        self.policy = Policy(**self.cfg.get("policy", {}))
+        self.policy = Policy(**{**self.cfg.get("policy", {}),
+                                **profiles.policy(self.cfg, ctx.repo if ctx.chain else "")})
+        self.local_review = ctx.platform == "github"      # personal: review against the configured Spec
         self.sessions = sessions or Sessions(self.rundir, self.cfg["clis"], self.cfg["roles"], clock=clock)
         self.notifier = notifier or Notifier(self.cfg, self.rundir, ctx.shadow)
         self.priv = priv or Privileged(ctx.forge, self.cfg, self.rundir, ctx.shadow)
         self._disk_free = disk_free
         self.cache: dict = {}
+        self.language = self.default_language()          # the chain's language, from the root (prompts.chain_language)
         self.down_since = 0.0
         self.labels_ok = False
         self.spec_sha, self.spec_tree = "", Path()
-        self.spec_checked, self.spec_pending_since, self.draining = 0.0, 0.0, False
+        self.spec_checked = 0.0
+        self.spec_trees: Dict[str, Path] = {}
+        self.claimed_spec: Dict[str, str] = {}            # plan PR id -> Spec SHA claimed this run
         self.memory_no = 0
         self.merge_backoff: Dict[Tuple[str, str], float] = {}
         self.infra_rerun_at: Dict[Tuple[str, str], float] = {}
@@ -179,6 +188,17 @@ class Loop:
         self._ended_this_tick: Set[str] = set()
         self.done = False
 
+    def record_roles(self) -> None:
+        """Roles are read once, when `pwf run` starts: log them and record them in `rundir/roles.json`, which the
+        status panel compares with config.json to show that a saved change waits for a restart. A restart stops only
+        this process; sessions run in their own process groups and are picked up again."""
+        roles = {r: self.cfg.get("roles", {}).get(r) or [] for r in ops.ROLES}
+        self.log("roles: " + ops.roles_summary(roles))
+        path = self.rundir / "roles.json"
+        tmp = path.with_name(f"roles.json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "started": self.clock(), "roles": roles}, ensure_ascii=False))
+        os.replace(tmp, path)
+
     # ---- tick -------------------------------------------------------------------------------------------------
     def tick(self) -> List[Action]:
         now = self.clock()
@@ -189,9 +209,10 @@ class Loop:
             self.ctx.forge.version()
         except ForgeError as exc:
             self.down_since = self.down_since or now
-            self.log(f"gitea unreachable: {exc}")
+            self.log(f"{self.ctx.platform} unreachable: {exc}")
             if now - self.down_since > 600:
-                self.notifier.send(f"gitea-down:{int(self.down_since)}", f"Gitea 无法访问 ({exc.status}), pworkflow 暂停写入。")
+                self.notifier.send(f"{self.ctx.platform}-down:{int(self.down_since)}",
+                                   f"Cannot reach {self.ctx.platform} ({exc.status}). pworkflow paused writes.")
             return []
         self.down_since = 0.0
         if not self.labels_ok:
@@ -204,8 +225,6 @@ class Loop:
             self.log(f"reading the chain failed: {exc}")
             return []
         active = snap.root.state == "open" and snap.root.has("pwf/go")
-        if active:
-            self.take_over(snap)
         for session, code, _tail in ended:
             try:
                 self.finished(session, code, snap)
@@ -214,7 +233,10 @@ class Loop:
         if ended:  # their Gitea writes (review conclusion, plan) must be seen before deciding
             snap = self.snapshot(now)
         if active:
-            self.refresh_spec(now)
+            try:                                  # claimed work carries its own Spec SHA; only the manager needs this
+                self.refresh_spec(now)
+            except TICK_ERRORS as exc:
+                self.log(f"reading the latest Spec failed: {exc}")
             if snap.main_ci in ("failure", "error") and snap.main_sha:
                 try:
                     if self.maybe_rerun_main_infra(snap):
@@ -223,6 +245,7 @@ class Loop:
                     self.log(f"main infra rerun failed: {exc}")
         local = self.local_facts(snap)
         self._tick_local = local
+        self.record_sizes(snap)               # before a merge removes the worktree it is measured in
         if active:
             self._write_inflight(snap, local)
         else:
@@ -244,14 +267,14 @@ class Loop:
                 try:
                     self.notifier.send(
                         f"low-disk:{int(self.low_disk_since)}",
-                        f"磁盘剩余空间不足 ({free_gb:.1f} GB < {self.policy.min_free_gb} GB), "
-                        "pworkflow 暂停启动新实现任务, 合入与清理继续。",
+                        f"Free disk space is low ({free_gb:.1f} GB < {self.policy.min_free_gb} GB). "
+                        "New implementation tasks are paused. Merges and cleanup continue.",
                     )
                 except OSError as exc:
                     self.log(f"low-disk notify failed: {exc}")
             elif free is not None:
                 self.low_disk_since = 0.0
-        if self.draining or low_disk:
+        if low_disk:
             actions = [a for a in actions if a.kind != "start_impl"]
         if any(a.kind == "manager" for a in actions) and any(a.kind == "close_issues" for a in actions):
             closed_any = False
@@ -279,7 +302,7 @@ class Loop:
             self.done = True                      # root closed: a clean exit, so launchd does not restart it
         if active and snap.plan and snap.children and not self.sessions.running() \
                 and all(i.state == "closed" for i in snap.children.values()):
-            self.priv.close_issue(self.ctx.repo, self.ctx.root, "链上所有工单均已关闭, pworkflow 收尾。\n")
+            self.priv.close_issue(self.ctx.repo, self.ctx.root, "All child Issues are closed. pworkflow is closing the chain.\n")
             self.done = True
         if self.done or not active:
             self._clear_inflight()
@@ -289,14 +312,40 @@ class Loop:
         return actions
 
     def snapshot(self, now: float) -> Snapshot:
-        return chain.read_snapshot(self.ctx.forge, self.ctx.chain, self.ctx.operator, now, self.cache)
+        snap = chain.read_snapshot(self.ctx.forge, self.ctx.chain, self.ctx.operator, now, self.cache)
+        self.language = prompts.chain_language(snap.root.body, self.default_language())
+        return snap
 
-    def run_forever(self) -> None:
-        with chain_lock(self.rundir):
+    def default_language(self) -> str:
+        """A root without a language marker: company chains write Simplified Chinese, personal ones English."""
+        return prompts.DEFAULT_LANGUAGE if self.ctx.platform == "github" else prompts.CHINESE
+
+    def bind(self) -> None:
+        """Record the profile this chain runs under; later commands on it use that profile (profiles.resolve)."""
+        profiles.bind(self.rundir, {**self.cfg, "profile": self.ctx.profile, "platform": self.ctx.platform},
+                      self.ctx.chain)
+
+    def run_forever(self, *, open_ui: bool = False) -> None:
+        with chain_lock(self.rundir), ExitStack() as resources:
+            self.bind()
             try:
                 if shutil.which("caffeinate"):
                     subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
-                self.log(f"pwf run {self.ctx.chain}{' (shadow)' if self.ctx.shadow else ''}")
+                self.log(f"pwf run {self.ctx.chain} [{self.ctx.profile}]{' (shadow)' if self.ctx.shadow else ''}")
+                self.record_roles()
+                if self.cfg.get("spec_config"):
+                    kept = (self.cfg["spec_repo"], self.cfg.get("spec_branch") or "main", self.cfg.get("spec_dir") or "")
+                    self.log(f"Spec {profiles.spec_label(kept)} is kept from the chain's start; the config now says "
+                             f"{profiles.spec_label(tuple(self.cfg['spec_config']))}")
+                if open_ui:
+                    from .web import open_in_browser, running_panel
+                    try:
+                        url, _ = resources.enter_context(running_panel(self.ctx, port=0))
+                    except (OSError, RuntimeError) as exc:
+                        self.log(f"Could not start status panel: {exc}")
+                    else:
+                        self.log(f"Status panel: {url}")
+                        open_in_browser(url)
                 while not self.done:
                     try:
                         self.tick()
@@ -378,6 +427,10 @@ class Loop:
                 lf.questions[p.id] = question.read_text()
             pr = snap.prs.get(p.id)
             if pr is not None and pr.state == "open" and not pr.merged:
+                if self.policy.local_ci:
+                    result = self.local_ci_result(p, pr)
+                    if result:
+                        lf.local_ci[p.id] = "success" if result.get("ok") else "failure"
                 at = self.merge_backoff.get((p.id, pr.head_sha), 0.0)
                 if at and (now - at) < 1800:
                     lf.merge_held.add(p.id)
@@ -392,9 +445,18 @@ class Loop:
                 lf.ahead[p.id] = self.ctx.work.ahead(path, base)
                 lf.files[p.id] = self.ctx.work.changed_files(path, base)
                 lf.delivered[p.id] = (self.prdir(p.id) / "pr.md").exists()
+                if self.local_review and pr is None and not lf.files[p.id]:
+                    lf.delivered[p.id] = False
                 lf.unpushed[p.id] = self.ctx.work.unpushed(path, p.branch)
+                try:                              # advice: its trouble must not cost the other facts
+                    lf.lines[p.id] = self.ctx.work.code_lines(path, base)
+                except TICK_ERRORS as exc:
+                    self.log(f"size of {p.id} unknown: {exc}")
                 if pr is not None and pr.state == "open":
-                    lf.foreign_push[p.id] = self.ctx.work.foreign(path, p.branch)
+                    foreign = self.ctx.work.foreign(path, p.branch)
+                    if foreign and self.policy.local_ci and not self.ctx.work.dirty(path):
+                        foreign = not self.ctx.work.is_ancestor(path, "HEAD", pr.head_sha)
+                    lf.foreign_push[p.id] = foreign
                     if lf.unpushed[p.id] and self.ctx.work.dirty(path):
                         lf.unpushed[p.id] = False
                         if f"impl:{p.id}" not in running:
@@ -403,28 +465,25 @@ class Loop:
                 self.log(f"local facts of {p.id} failed: {exc}")
         return lf
 
-    def take_over(self, snap: Snapshot) -> None:
-        """Take over open children never taken; a child handed back (taken marker, label removed) stays out."""
-        for n, issue in snap.children.items():
-            if issue.state == "open" and not markers.find(issue.comments, "taken", author=self.ctx.operator):
-                try:
-                    ops.take_over(self.ctx, n)
-                except ForgeError as exc:
-                    self.log(f"take over #{n} failed: {exc}")
-
     # ---- sessions ---------------------------------------------------------------------------------------------
     def finished(self, s, code: int, snap: Snapshot) -> None:
         self.log(f"session {s.key} ({s.cli}) exited {code}")
         if code != 0:
             return
-        if s.role == "implementer" and not self.progressed(s):
-            self.log(f"{s.key} exited 0 without progress")
-            self.bump_fail(s.pr, "implementer", s.attempt)
+        if s.role == "implementer":
+            if not self.progressed(s):
+                self.log(f"{s.key} exited 0 without progress")
+                self.bump_fail(s.pr, "implementer", s.attempt)
         elif s.role == "reviewer":
             p = snap.plan.get(s.pr) if snap.plan else None
             pr = snap.prs.get(s.pr)
-            if p and pr:
-                self.conclude_review(p, pr, s.kind, s.attempt, snap)
+            if p and pr and p.attempt == s.attempt:
+                d = self.review_dir(p.id, s.kind, s.attempt)
+                if self.local_review and not (d / "report.json").exists() and not (d / "question.md").exists():
+                    self.log(f"{s.key} exited without a review report or evidence question")
+                    self.bump_fail(p.id, "reviewer", s.attempt)
+                else:
+                    self.conclude_review(p, pr, s.kind, s.attempt, snap)
         elif s.role == "manager":
             if any(e.startswith("insertion:") for e in s.kind.split(",")):
                 self.save_manager_runs({})        # the user stepped in: every event gets fresh manager runs
@@ -443,32 +502,78 @@ class Loop:
             head = self.ctx.work.head(Path(s.cwd))
             if s.kind == "new":
                 base = f"origin/{self.default_branch(self.ctx.repo)}"
-                return (d / "pr.md").exists() and self.ctx.work.ahead(Path(s.cwd), base) > 0
+                return ((d / "pr.md").exists() and self.ctx.work.ahead(Path(s.cwd), base) > 0 and
+                        (not self.local_review or bool(self.ctx.work.changed_files(Path(s.cwd), base))))
             return head != (d / "start-head").read_text().strip()
         except TICK_ERRORS:
             return False
 
     def conclude_review(self, p: PlanPR, pr: PullRequest, sha: str, attempt: int, snap: Snapshot) -> bool:
         """Validate the reviewer's files on disk and publish the decision. False when there is nothing valid."""
-        d = self.review_dir(p.id, sha)
+        d = self.review_dir(p.id, sha, attempt)
         req, rep, cond = d / "request.json", d / "report.json", d / "conditions.json"
+        question = d / "question.md"
+        if self.local_review and sha == pr.head_sha and question.is_file():
+            issue = next((n for n in p.issues if n in snap.children and snap.children[n].state == "open"), None)
+            if issue is not None:
+                ops.attention(self.ctx, issue, question.read_text(encoding="utf-8"), self.notifier)
+                question.replace(d / "question.handled.md")
+                rep.unlink(missing_ok=True)  # an unresolved dependency takes precedence over a simultaneous report
+                return True
         if not rep.exists():
             return False
         try:
-            spec_tree = self.ctx.work.spec_tree(self.cfg["spec_repo"], json.loads(req.read_text())["SPEC_SHA"])
-            envelope = reviewflow.conclude(spec_tree, req, rep)
+            request = json.loads(req.read_text())
             conditions = reviewflow.load_conditions(cond)
-            conclusion = reviewflow.markdown(spec_tree, req, rep)
+            if self.local_review:
+                want_spec = self.pr_spec(snap, p)[0]
+                if request.get("HEAD_SHA") != sha or (want_spec and request.get("SPEC_SHA") != want_spec):
+                    raise reviewflow.ReviewInvalid("request.json does not match the head and Spec under review")
+                result = reviewflow.conclude_local(req, rep)
+                base = request["BASE_SHA"]
+                pinned = d / "gate-base"
+                # The loop writes this before prepare. Older sessions have only their request and live PR base.
+                if pinned.exists():
+                    if base != pinned.read_text(encoding="ascii").strip():
+                        raise reviewflow.ReviewInvalid("request.json does not match the recorded project gate base")
+                elif base != pr.base_sha:
+                    raise reviewflow.ReviewInvalid("legacy request has no recorded gate for this PR base")
+                if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+                    raise reviewflow.ReviewInvalid("invalid project gate base SHA")
+                if base != pr.base_sha:
+                    checkout = self.ctx.work.worktree_path(p.repo, p.branch)
+                    if not self.ctx.work.has_commit(checkout, pr.base_sha):
+                        self.ctx.work.fetch(p.repo)
+                    if not self.ctx.work.is_ancestor(checkout, base, pr.base_sha):
+                        raise reviewflow.ReviewInvalid("project gate base is outside the committed PR base history")
+                output = json.loads(self.project_gate("conclude", p, base, req, rep))
+                if not isinstance(output, dict) or output.get("verdict") != result["verdict"]:
+                    raise reviewflow.ReviewInvalid("the review script did not confirm the submitted verdict")
+                conclusion = reviewflow.local_markdown(request, result)
+                verdict = "CONDITIONAL" if result["verdict"] == "PASS" and conditions else result["verdict"]
+            else:
+                spec_tree = self.ctx.work.spec_tree(self.cfg["spec_repo"], request["SPEC_SHA"])
+                envelope = reviewflow.conclude(spec_tree, req, rep)
+                conclusion = reviewflow.markdown(spec_tree, req, rep)
+                verdict = reviewflow.verdict(envelope["report"], conditions)
         except (reviewflow.ReviewInvalid, OSError, ValueError, KeyError) as exc:
             self.log(f"review report of {p.id} invalid: {exc}")
             self.bump_fail(p.id, "reviewer", attempt)
             rep.rename(rep.with_name(f"report.invalid.{int(self.clock())}.json"))
             return False
-        verdict = reviewflow.verdict(envelope["report"], conditions)
         (d / "conclusion.md").write_text(conclusion)
         if verdict == "CONDITIONAL":
             self.open_conditions(snap, pr, conditions)
-        self.priv.publish_review(p.repo, pr.number, p.issues, p.id, sha, verdict, attempt, conclusion)
+        extra = {}
+        if verdict == "FAIL":
+            step, reason = reviewflow.load_action(d / "action.json")
+            if step != "fix":
+                extra["action"] = step
+                conclusion += f"\n### Next step\n- {step}: {reason or 'no reason given'}\n"
+        if (d / "scope").is_file():                # what the reviewer was asked to judge, not what the Issue says now
+            extra["scope"] = (d / "scope").read_text(encoding="ascii").strip()
+        self.priv.publish_review(p.repo, pr.number, p.issues, p.id, sha, verdict, attempt, conclusion,
+                                 spec=str(request.get("SPEC_SHA") or ""), **extra)
         return True
 
     def open_conditions(self, snap: Snapshot, pr: PullRequest, conditions: List[dict]) -> None:
@@ -487,7 +592,7 @@ class Loop:
                 continue
             seq += 1
             title = f"【{cid.group(1)}-{seq:02d}】{c['title']}" if cid else c["title"]
-            body = (f"{markers.inert(c['body']).strip()}\n\n来源: PR #{pr.number} 的审查条件 {i}, 所属链 #{self.ctx.root}\n"
+            body = (f"{markers.inert(c['body']).strip()}\n\nReview follow-up {i} for PR #{pr.number}, chain #{self.ctx.root}.\n"
                     f"{markers.fmt('condition', pr=pr.number, n=i)}\n")
             ops.child_new(self.ctx, markers.inert(title), body)
 
@@ -504,26 +609,33 @@ class Loop:
             self.sessions.stop(a.data["key"])
         elif k == "manager":
             self.start_manager(snap, a.data["events"])
+        elif k == "claim":
+            self.claim(p, a.data["claim"])
         elif k == "start_impl":
+            if a.data.get("claim") and not self.claim(p, a.data["claim"]):
+                return
             if self.start_worker(snap, p, "new", ""):
                 self._started_this_tick.add(p.id)
                 if self._tick_local is not None:
                     self._write_inflight(snap, self._tick_local)
         elif k == "repair":
-            self.start_repair(snap, p, pr, a.data["kind"])
+            self.start_repair(snap, p, pr, a.data["kind"], **({"local": True} if a.data.get("local") else {}))
         elif k == "push_open_pr":
             self.push_open(snap, p, pr)
+        elif k == "check_ci":
+            self.check_local_ci(p, pr)
         elif k == "review":
             self.start_review(snap, p, pr)
         elif k == "merge":
             self.merge(p, pr, a.data["sha"])
         elif k == "close_issues":
             for n in a.data["issues"]:
-                self.priv.close_issue(p.repo, n, f"已由 PR #{pr.number} 合入交付, pworkflow 关单。\n")
+                if self.all_merged(snap, n):
+                    self.priv.close_issue(p.repo, n, f"Delivered by merged PR #{pr.number}. pworkflow is closing this Issue.\n")
         elif k == "refire_ci":
             if not a.data.get("reopen"):          # the marker first: a crash after the close is reopened next tick
                 self.ctx.forge.comment(p.repo, pr.number, f"{markers.fmt('refire', sha=a.data['sha'])}\n"
-                                       "CI 长时间没有结果, pworkflow 关闭并重开 PR 以重新触发 CI。\n")
+                                       "CI has been pending too long. pworkflow is closing and reopening the PR to trigger CI again.\n")
                 self.ctx.forge.set_pr_state(p.repo, pr.number, "closed")
             self.ctx.forge.set_pr_state(p.repo, pr.number, "open")
         elif k == "handback":
@@ -540,13 +652,14 @@ class Loop:
                              for e in events if e.startswith("question:")
                              and (self.prdir(e.split(":", 1)[1]) / "question.md").exists()}
         dump["peer_chains"] = self.peer_chains()
+        dump["sizes"] = self.record_sizes(snap)
         snap_path.write_text(json.dumps(dump, ensure_ascii=False, indent=1))
         ctx = {"chain": self.ctx.chain, "snapshot_path": str(snap_path), "memory": self.memory_text(),
-               "language": markers.root_flag(snap.root.body, "language", "lang"),
                "no_attention": markers.no_attention(snap.root.body),
                "pwf": f"{sys.executable} -m pwf", "skills_dir": str(ops.HOME / "skills"),
-               "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA}
-        env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path),
+               "spec_tree": str(self.spec_tree), "plan_schema": ops.PLAN_SCHEMA,
+               "pr_lines": (self.policy.pr_lines_min, self.policy.pr_lines_max, self.policy.pr_lines_oversize), **self.platform_ctx(self.spec_tree)}
+        env = {"PWF_CHAIN": self.ctx.chain, "PWF_CONFIG": str(self.ctx.config_path), "PWF_PROFILE": self.ctx.profile,
                "PYTHONPATH": str(ops.HOME), "PWF_SNAPSHOT_BASIS": snap.fingerprint}
         if self.ctx.shadow:
             env["PWF_SHADOW"] = "1"
@@ -557,7 +670,19 @@ class Loop:
             keys = [self.run_key(e, snap) for e in events]
             self.save_manager_runs({**runs, **{k: runs.get(k, 0) + 1 for k in keys}})
         else:
-            self.notifier.send("no-cli:manager", "没有可用的 CLI 运行调度器 (全部缺失或额度用尽)。")
+            self.notifier.send("no-cli:manager", "No CLI is available for the manager. Check installation and quotas.")
+
+    def record_sizes(self, snap: Snapshot) -> Dict[str, dict]:
+        """Each PR's estimated and real size, kept after its worktree is gone so the manager can learn from it.
+        Information only: no decision reads this file."""
+        path = self.rundir / "sizes.json"
+        sizes = self._json(path)
+        lines = self._tick_local.lines if self._tick_local is not None else {}
+        for p in snap.plan.prs if snap.plan else []:
+            if lines.get(p.id):
+                sizes[p.id] = {"estimated": p.lines, "actual": lines[p.id]}
+        self._write_json_atomic(path, sizes)
+        return sizes
 
     def worker_ctx(self, snap: Snapshot, p: PlanPR) -> dict:
         self.ctx.work.fetch(p.repo)
@@ -568,29 +693,52 @@ class Loop:
                   f"{'merged' if snap.prs.get(q.id) and snap.prs[q.id].merged else 'open PR' if snap.prs.get(q.id) else 'not started'}"
                   for q in snap.plan.prs if q.id != p.id]
         self.prdir(p.id).mkdir(parents=True, exist_ok=True)
+        spec_sha, spec_tree = self.pr_spec(snap, p)
         return {"chain": self.ctx.chain, "root_title": snap.root.title, "pr": asdict(p), "issues": issues,
                 "partial_issues": sorted(_partial_issues(snap, p)),
                 "worktree": str(path), "branch": p.branch, "base": self.default_branch(p.repo),
-                "language": markers.root_flag(snap.root.body, "language", "lang"),
-                "rundir": str(self.prdir(p.id)), "spec_tree": str(self.spec_tree), "memory": self.memory_text(),
-                "plan_summary": "\n".join(others) or "(no other PRs)"}
+                "rundir": str(self.prdir(p.id)), "spec_tree": str(spec_tree), "spec_sha": spec_sha,
+                "memory": self.memory_text(), "plan_summary": "\n".join(others) or "(no other PRs)",
+                **self.platform_ctx(spec_tree)}
 
     def start_worker(self, snap: Snapshot, p: PlanPR, kind: str, details: str) -> bool:
         ctx = self.worker_ctx(snap, p)
+        pr = snap.prs.get(p.id)
+        if self.policy.local_ci and pr and not self.checkout_candidate(Path(ctx["worktree"]), pr):
+            return False
+        env = {"PWF_PRDIR": ctx["rundir"]}
+        if self.local_review and kind == "review":
+            failed = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id,
+                                  attempt=p.attempt, verdict="FAIL", sha=pr.head_sha, spec=ctx["spec_sha"])
+            if failed:
+                directory = self.review_dir(p.id, pr.head_sha, p.attempt) / f"repair-{failed[0].id}"
+                directory.mkdir(exist_ok=True)
+                env["PWF_REPAIR_DIR"] = str(directory)
+                ctx["repair_reply"] = True
         prompt = prompts.implementer(ctx) if kind == "new" else prompts.repair(ctx, kind, details)
         (self.prdir(p.id) / "start-head").write_text(self.ctx.work.head(Path(ctx["worktree"])))
         started = self.sessions.spawn(f"impl:{p.id}", "implementer", p.id, p.attempt, ctx["worktree"], prompt,
                                       self.timeout("implementer"), cli=p.cli, model=p.model, kind=kind,
-                                      env={"PWF_PRDIR": ctx["rundir"]})
+                                      env=env, **self.unset_kw())
         if not started:
-            self.notifier.send("no-cli:implementer", "没有可用的 CLI 运行实现者 (全部缺失或额度用尽)。")
+            self.notifier.send("no-cli:implementer", "No CLI is available for the implementer. Check installation and quotas.")
         return bool(started)
 
-    def start_repair(self, snap: Snapshot, p: PlanPR, pr: PullRequest, kind: str) -> None:
+    def start_repair(self, snap: Snapshot, p: PlanPR, pr: PullRequest, kind: str, *, local: bool = False) -> None:
         details = ""
         if kind == "review":
             hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
-            details = hit[0].body if hit else ""
+            if not hit:                            # an earlier attempt's FAIL on this very commit (state._standing_fail)
+                hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, verdict="FAIL",
+                                   sha=pr.head_sha)
+                details = ("An earlier attempt got this FAIL on the current commit. The manager has since revised the "
+                           "brief above; where the two differ, the brief decides the approach.\n\n" if hit else "")
+            details += hit[0].body if hit else ""
+        elif local:
+            result = self.local_ci_result(p, pr)
+            if not result or result.get("ok"):
+                return
+            details = verify.failure_details(result)
         elif kind == "ci":
             all_infra, run_ids, job_ids, details = _inspect_ci_failures(self.ctx.forge, p.repo, pr.head_sha)
             policy = getattr(self, "policy", None) or Policy()
@@ -634,8 +782,8 @@ class Loop:
                         self.ctx.forge.comment(
                             p.repo, pr.number,
                             f"{markers.fmt('rerun', pr=p.id, sha=pr.head_sha, run=run_str, jobs=cur_jobs_str, attempt=attempt)}\n"
-                            f"CI 失败判定为基础设施/runner 故障, pworkflow 自动重跑 run {run_str} "
-                            f"(第 {len(reruns) + 1}/{policy.max_infra_reruns} 次)。\n",
+                            f"pworkflow retried CI run {run_str} after an infrastructure failure "
+                            f"(attempt {len(reruns) + 1} of {policy.max_infra_reruns}).\n",
                         )
                         if hasattr(self, "log"):
                             self.log(f"reran infra CI for {p.id} #{pr.number} @ {pr.head_sha[:10]} "
@@ -647,7 +795,15 @@ class Loop:
             self.ctx.work.fetch(p.repo)
         if self.start_worker(snap, p, kind, details):
             self.ctx.forge.comment(p.repo, pr.number, f"{markers.fmt('repair', pr=p.id, kind=kind, sha=pr.head_sha, attempt=p.attempt)}\n"
-                                   f"pworkflow 开始修复 ({REPAIR_CN[kind]})。\n")
+                                   f"pworkflow started a repair for {REPAIR_REASONS[kind]}.\n")
+
+    def project_gate(self, command: str, p: PlanPR, base_sha: str, req: Path, *args: Path) -> str:
+        checkout = self.ctx.work.worktree_path(p.repo, p.branch)
+        source = self.ctx.work.project_review_source(checkout, base_sha)
+        if source is None:
+            source = reviewflow.DEFAULT_GATE.read_bytes()
+        return reviewflow.project_gate(source, command, req, checkout,
+                                       verify.local_environment(ops.worker_env_unset(self.ctx)), *args)
 
     def push_open(self, snap: Snapshot, p: PlanPR, pr: Optional[PullRequest]) -> None:
         path = self.ctx.work.worktree(p.repo, p.branch, self.default_branch(p.repo))
@@ -655,6 +811,8 @@ class Loop:
         if pr is not None:
             return
         title, body = self.pr_text(p, snap)
+        if self.ctx.platform == "github":
+            title, body = markers.no_mentions(title), markers.no_mentions(body)
         self.ctx.forge.create_pr(p.repo, p.branch, self.default_branch(p.repo), title, body)
 
     def pr_text(self, p: PlanPR, snap: Optional[Snapshot] = None) -> Tuple[str, str]:
@@ -673,21 +831,123 @@ class Loop:
     def start_review(self, snap: Snapshot, p: PlanPR, pr: PullRequest) -> None:
         if self.conclude_review(p, pr, pr.head_sha, p.attempt, snap):   # a finished reviewer's result on disk
             return
+        guide = profiles.repo_settings(self.cfg, p.repo).get("review_guide") if self.local_review else None
+        review_guide = ""
+        if guide:
+            review_guide = Path(guide).expanduser().read_text(encoding="utf-8").strip()
+            if not review_guide:
+                raise ValueError(f"Local review guide is empty: {guide}")
         ctx = self.worker_ctx(snap, p)
-        d = self.review_dir(p.id, pr.head_sha)
+        if self.policy.local_ci and not self.checkout_candidate(Path(ctx["worktree"]), pr):
+            return
+        d = self.review_dir(p.id, pr.head_sha, p.attempt)
         (d / "conditions.json").unlink(missing_ok=True)
+        (d / "action.json").unlink(missing_ok=True)
+        (d / "scope").write_text(budget.scope((snap.children.get(n) for n in p.issues),
+                                                      budget.partial_issues(snap, p)), encoding="ascii")
         refs = [f"{p.repo}#{n}" for n in p.issues]
         acceptance = "\n\n".join(f"{i['ref']} {i['title']}\n{i['body']}" for i in ctx["issues"])
         versions = [{"repository": p.repo, "number": pr.number, "base_sha": pr.base_sha, "head_sha": pr.head_sha}]
-        request = reviewflow.build_request(", ".join(refs), self.spec_sha, acceptance, versions)
-        (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
-        instructions = reviewflow.prepare(self.spec_tree, d / "request.json")
         ctx.update(versions=versions, head_sha=pr.head_sha, base_sha=pr.base_sha)
-        prompt = prompts.reviewer(ctx, instructions, str(d / "report.json"), str(d / "conditions.json"))
+        if self.local_review:
+            request = reviewflow.local_request(refs, self.cfg["spec_repo"], ctx["spec_sha"], acceptance, pr.number,
+                                               pr.base_sha, pr.head_sha, spec_dir=ctx.get("spec_dir") or "")
+            previous = self.repair_review_context(p, pr, ctx["spec_sha"], Path(ctx["worktree"]))
+            if previous:
+                old = previous["previous_head"]
+                if self.ctx.work.same_tree(Path(ctx["worktree"]), old, pr.head_sha):
+                    conclusion = (f"The tree is unchanged since the failed review at `{old}`. "
+                                  "The previous blockers remain open.\n\n### Blockers\n"
+                                  + previous["findings"] + "\n")
+                    self.priv.publish_review(p.repo, pr.number, p.issues, p.id, pr.head_sha, "FAIL", p.attempt,
+                                             conclusion, spec=ctx["spec_sha"], reviewed=old)
+                    return
+                request["REPAIR"] = previous
+            rules = reviewflow.review_rules(ctx["spec_tree"], ctx.get("spec_dir") or "")
+            (d / "gate-base").write_text(pr.base_sha, encoding="ascii")
+            request["QUESTION_FILE"] = str(d / "question.md")
+            (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
+            try:
+                instructions = self.project_gate("prepare", p, pr.base_sha, d / "request.json")
+            except reviewflow.ReviewInvalid as exc:
+                (self.prdir(p.id) / "question.md").write_text(f"Project review gate needs attention: {exc}")
+                return
+            prompt = prompts.local_reviewer(ctx, request, str(d / "report.json"), str(d / "conditions.json"),
+                                            review_guide="" if rules else review_guide, review_rules=rules,
+                                            project_instructions=instructions,
+                                            action_path=str(d / "action.json"))
+        else:
+            request = reviewflow.build_request(", ".join(refs), ctx["spec_sha"], acceptance, versions)
+            (d / "request.json").write_text(json.dumps(request, ensure_ascii=False, indent=1))
+            instructions = reviewflow.prepare(ctx["spec_tree"], d / "request.json")
+            prompt = prompts.reviewer(ctx, instructions, str(d / "report.json"), str(d / "conditions.json"),
+                                      str(d / "action.json"))
         started = self.sessions.spawn(f"review:{p.id}", "reviewer", p.id, p.attempt, ctx["worktree"], prompt,
-                                      self.timeout("reviewer"), kind=pr.head_sha, env={"PWF_REVIEW_DIR": str(d)})
+                                      self.timeout("reviewer"), kind=pr.head_sha, env={"PWF_REVIEW_DIR": str(d)},
+                                      **self.unset_kw())
         if not started:
-            self.notifier.send("no-cli:reviewer", "没有可用的 CLI 运行审查者 (全部缺失或额度用尽)。")
+            self.notifier.send("no-cli:reviewer", "No CLI is available for the reviewer. Check installation and quotas.")
+
+    def repair_review_context(self, p: PlanPR, pr: PullRequest, spec: str, checkout: Path) -> dict:
+        hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt, spec=spec)
+        if not hit:
+            return {}
+        comment, fields = hit
+        failed_head = fields.get("sha", "")
+        old = fields.get("reviewed", failed_head)
+        if fields.get("verdict") != "FAIL" or failed_head == pr.head_sha:
+            return {}
+        if not re.fullmatch(r"[0-9a-f]{40}", old) or not self.ctx.work.has_commit(checkout, old):
+            self.log(f"Full review of {p.id}: previous reviewed commit {old} is unavailable")
+            return {}
+        # Use the published conclusion so the next runner can recover the findings after migration.
+        before_evidence = comment.body.partition("\n### Evidence")[0]
+        _, section, blockers = before_evidence.partition("\n### Blockers\n")
+        findings = blockers.strip() if section else comment.body.strip()
+        directory = self.review_dir(p.id, failed_head, p.attempt) / f"repair-{comment.id}"
+        reply = directory / f"{pr.head_sha}.md"
+        return {"previous_head": old, "findings": findings, "worker_reply":
+                reply.read_text(encoding="utf-8").strip() if reply.is_file() else ""}
+
+    def checkout_candidate(self, path: Path, pr: PullRequest) -> bool:
+        """Use a clean fast-forward when an existing managed branch gets another commit."""
+        work = self.ctx.work
+        if work.head(path) == pr.head_sha:
+            return True
+        if not work.dirty(path) and work.is_ancestor(path, "HEAD", pr.head_sha):
+            work.fast_forward(path, pr.head_sha)
+            return True
+        self.log(f"PR #{pr.number} worktree cannot fast-forward to {pr.head_sha[:12]}")
+        return False
+
+    def local_ci_request(self, p: PlanPR, pr: PullRequest) -> dict:
+        commands = profiles.verify_commands(self.cfg, p.repo)
+        timeout = float(self.cfg.get("timeouts", {}).get("local_ci", 1800))
+        if not commands:
+            timeout = min(timeout, 10)
+            commands = [f"/bin/sh {shlex.quote(str(self.rundir / 'local-ci.sh'))}"]
+        return {"BASE_SHA": pr.base_sha, "HEAD_SHA": pr.head_sha, "VERIFY": commands,
+                "VERIFY_TIMEOUT": timeout}
+
+    def local_ci_result(self, p: PlanPR, pr: PullRequest) -> dict:
+        result = self._json(self.prdir(p.id) / "ci" / "verify.json")
+        return result if result.get("request") == self.local_ci_request(p, pr) else {}
+
+    def check_local_ci(self, p: PlanPR, pr: PullRequest) -> None:
+        self.ctx.work.fetch(p.repo)
+        path = self.ctx.work.worktree(p.repo, p.branch, self.default_branch(p.repo))
+        if not self.checkout_candidate(path, pr):
+            return
+        request = self.local_ci_request(p, pr)
+        directory = self.prdir(p.id) / "ci"
+        directory.mkdir(parents=True, exist_ok=True)
+        if not self._write_json_atomic(directory / "request.json", request):
+            return
+        if not profiles.verify_commands(self.cfg, p.repo):
+            (self.rundir / "local-ci.sh").write_text(verify.PLACEHOLDER, encoding="utf-8")
+        result = verify.run(directory, path, request, ops.worker_env_unset(self.ctx))
+        if self._write_json_atomic(directory / "verify.json", result):
+            self.log(f"local CI {p.id} on {pr.head_sha[:12]}: {'passed' if result['ok'] else 'failed'}")
 
     def merge(self, p: PlanPR, pr: PullRequest, sha: str) -> None:
         key = (p.id, sha)
@@ -695,8 +955,23 @@ class Loop:
         if at and self.clock() - at < 1800:
             return
         hit = markers.last(pr.comments, "review", author=self.ctx.operator, pr=p.id, attempt=p.attempt)
-        conclusion = self.review_dir(p.id, hit[1]["sha"]) / "conclusion.md" if hit else None
-        ok, out = self.priv.merge(p.repo, pr.number, sha, str(conclusion) if conclusion and conclusion.exists() else "")
+        conclusion = None
+        if hit and self.ctx.platform == "gitea":
+            review_sha = hit[1]["sha"]
+            conclusion = self.review_dir(p.id, review_sha, p.attempt) / "conclusion.md"
+            if not conclusion.exists() and p.attempt > 1:
+                # Previously published reviews may still have their evidence at the legacy path.
+                conclusion = self.review_dir(p.id, review_sha, 1) / "conclusion.md"
+        extra = {}
+        if self.policy.local_ci:
+            if self.local_ci_result(p, pr).get("ok") is not True:
+                return
+            extra = {"title": pr.title, "base_sha": pr.base_sha}
+        ok, out = self.priv.merge(p.repo, pr.number, sha, str(conclusion) if conclusion and conclusion.exists() else "",
+                                  **extra)
+        if not ok and out.startswith(PENDING):              # not refused: decided again next tick
+            self.log(f"merge of {p.id} #{pr.number} waits: {out[len(PENDING):]}")
+            return
         if ok:
             self.log(f"merged {p.id} #{pr.number} @ {sha[:10]}")
             if self.ctx.shadow:
@@ -709,34 +984,92 @@ class Loop:
             return
         self.merge_backoff[key] = self.clock()
         self.log(f"merge of {p.id} #{pr.number} refused: {' '.join(out.split())[-300:]}")
-        self.notifier.send(f"merge-failed:{p.id}:{sha[:12]}", f"{p.repo} PR #{pr.number} 合入被拒: {out[-300:]}")
+        self.notifier.send(f"merge-failed:{p.id}:{sha[:12]}", f"Merge refused for {p.repo} PR #{pr.number}: {out[-300:]}")
 
     def handback(self, snap: Snapshot, p: PlanPR, data: dict) -> None:
         self._ended_this_tick.add(p.id)
         for key in (f"impl:{p.id}", f"review:{p.id}"):
             self.sessions.stop(key)
-        why = WHY_CN.get(data.get("why", ""), data.get("why", ""))
+        why = HANDBACK_REASONS.get(data.get("why", ""), data.get("why", ""))
         for n in data["issues"]:
             issue = snap.children.get(n)
             if issue and issue.has("pwf/managed"):
                 self.ctx.forge.remove_label(p.repo, n, "pwf/managed")
-                self.ctx.forge.comment(p.repo, n, f"pworkflow 已交还本工单 ({why}), 不再处理。\n")
+                self.ctx.forge.comment(p.repo, n, f"pworkflow handed back this Issue because {why}.\n")
 
     # ---- helpers ----------------------------------------------------------------------------------------------
     def refresh_spec(self, now: float) -> None:
-        """Latest Spec main when idle; while busy, drain new starts once Spec moved more than spec_drain_hours ago."""
+        """The latest Spec of the profile for the manager and for work claimed before intake recorded a Spec SHA,
+        refreshed only while no session runs so such work keeps one version. Work claimed with a Spec SHA keeps its
+        own (pr_spec); every new claim reads the latest Spec itself."""
         idle = not self.sessions.running()
-        due = now - self.spec_checked > (600 if idle else 3600)
-        if self.spec_sha and not due:
+        if self.spec_sha and not (idle and now - self.spec_checked > 600):
             return
         self.spec_checked = now
-        sha = self.ctx.work.spec_main(self.cfg["spec_repo"])
-        if not self.spec_sha or (idle and sha != self.spec_sha):
-            self.spec_sha, self.spec_tree = sha, self.ctx.work.spec_tree(self.cfg["spec_repo"], sha)
-            self.spec_pending_since, self.draining = 0.0, False
-        elif sha != self.spec_sha:
-            self.spec_pending_since = self.spec_pending_since or now
-            self.draining = now - self.spec_pending_since > float(self.cfg.get("spec_drain_hours", 24)) * 3600
+        sha = ops.latest_spec(self.ctx)
+        if sha != self.spec_sha:
+            self.spec_sha, self.spec_tree = sha, self.tree_for(sha)
+
+    def tree_for(self, sha: str) -> Path:
+        """The Spec at `sha`: a worktree of the Spec repository, or (personal `spec_dir`) a copy of that directory."""
+        if sha not in self.spec_trees:
+            folder = self.cfg.get("spec_dir") or ""
+            self.spec_trees[sha] = Path(self.ctx.work.spec_folder_snapshot(self.cfg["spec_repo"], sha, folder) if folder
+                                        else self.ctx.work.spec_tree(self.cfg["spec_repo"], sha))
+        return self.spec_trees[sha]
+
+    def pr_spec(self, snap: Snapshot, p: PlanPR) -> Tuple[str, Path]:
+        """The Spec a plan PR works under: the SHA recorded when its Issues were claimed (kept across restarts),
+        else the instance's Spec (work claimed before intake recorded one)."""
+        sha = intake.pr_spec(snap, p) or self.claimed_spec.get(p.id, "")
+        if not sha:
+            if not self.spec_sha:
+                self.refresh_spec(self.clock())
+            return self.spec_sha, self.spec_tree
+        return sha, self.tree_for(sha)
+
+    def unset_kw(self) -> dict:
+        names = ops.worker_env_unset(self.ctx)
+        return {"unset": names} if names else {}
+
+    def platform_ctx(self, spec_tree: Path) -> dict:
+        """What the prompts need to know about the profile's platform and Spec."""
+        common = {"language": self.language, "one_review": self.policy.one_review}
+        if self.ctx.platform != "github":
+            return {"platform": "gitea", "fail_fast": True, **common}   # Calculation Studio: no users (prompts.FAIL_FAST)
+        folder = self.cfg.get("spec_dir") or ""
+        if folder and str(spec_tree) not in ("", "."):
+            folder = reviewflow.spec_folder(spec_tree, folder)
+        try:
+            guidance = ([] if str(spec_tree) in ("", ".") else reviewflow.dir_guidance(spec_tree, folder) if folder
+                        else reviewflow.local_guidance(spec_tree))
+        except OSError:
+            guidance = []
+        return {"platform": "github", "spec_repo": self.cfg["spec_repo"], "spec_dir": folder,
+                "spec_guidance": guidance, **common}
+
+    def claim(self, p: PlanPR, numbers: List[int]) -> bool:
+        """Take these chain Issues for plan PR `p` under the latest Spec (intake.py). False: start nothing."""
+        spec = ops.latest_spec(self.ctx)
+        ok, why = ops.claim(self.ctx, numbers, spec)
+        self.log(f"claim for {p.id}: {why}" + (f" (Spec {spec[:12]})" if ok else ""))
+        if ok:
+            self.claimed_spec[p.id] = spec
+        else:
+            self.notifier.send(f"claim-refused:{p.id}:{','.join(str(n) for n in numbers)}",
+                               f"pworkflow could not claim the Issues for plan PR {p.id}: {why}")
+        return ok
+
+    def all_merged(self, snap: Snapshot, n: int) -> bool:
+        """Confirm on the forge, not from the snapshot, that every plan PR naming Issue `n` has merged."""
+        for q in (snap.plan.prs if snap.plan else []):
+            if n not in q.issues:
+                continue
+            raw = self.ctx.forge.pr_by_branch(q.repo, self.default_branch(q.repo), q.branch)
+            if not raw or not raw.get("merged"):
+                self.log(f"not closing #{n}: plan PR {q.id} is not merged")
+                return False
+        return True
 
     def memory_text(self) -> str:
         repo = self.cfg["memory_repo"]
@@ -755,8 +1088,10 @@ class Loop:
     def prdir(self, pr_id: str) -> Path:
         return self.rundir / "prs" / pr_id
 
-    def review_dir(self, pr_id: str, sha: str) -> Path:
-        d = self.prdir(pr_id) / f"review-{sha[:12]}"
+    def review_dir(self, pr_id: str, sha: str, attempt: int) -> Path:
+        # A new plan attempt may change acceptance without moving the PR head.
+        suffix = "" if attempt == 1 else f"-attempt-{attempt}"
+        d = self.prdir(pr_id) / f"review-{sha[:12]}{suffix}"
         d.mkdir(parents=True, exist_ok=True)
         return d
 

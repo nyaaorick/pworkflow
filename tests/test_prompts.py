@@ -78,10 +78,10 @@ class SharedWorkerRulesTest(Base):
                 self.assertAll(text, "CalcStudio/Client#1124", "标题一", "BODY-ONE", "CalcStudio/Client#1125",
                                "BODY-TWO", "LESSON-MARK", "PLAN-MARK", "NOTES-MARK")
 
-    def test_chinese_output_rule(self):
+    def test_english_output_rule(self):
         for name, text in self.prompts().items():
             with self.subTest(name):
-                self.assertIn("Simplified Chinese", text)
+                self.assertIn("English", text)
 
     def test_closes_rule_one_line_per_issue(self):
         for name, text in self.prompts().items():
@@ -148,7 +148,7 @@ class ImplementerTest(Base):
         self.assertAll(self.text, "implementer", "deliver", "Issues")
 
     def test_pr_md_contract(self):
-        self.assertAll(self.text, "Line 1", "title", "关联工单", "改动说明", "验证结果", ".gitea/",
+        self.assertAll(self.text, "Line 1", "title", "Related issues", "Changes", "Verification", ".gitea/",
                        "pull request template", "one `Closes #n` line per Issue")
 
     def test_cross_repo_remote_issue_ref_uses_full_form(self):
@@ -243,7 +243,7 @@ class ReviewerTest(Base):
                        "met", "unmet", "unverified", "concrete blocker")
 
     def test_conditions_contract(self):
-        self.assertAll(self.text, "title", "body", "100", "[]", "non-blocking", "Simplified Chinese",
+        self.assertAll(self.text, "title", "body", "100", "[]", "non-blocking", "English",
                        "acceptance is met and blockers are empty")
 
     def test_checks_and_spec_review_skill(self):
@@ -304,11 +304,11 @@ class ManagerTest(Base):
                        "bump", "attempt", "re-cut", "remove", "forward-fix", "revert", "two failed")
 
     def test_plan_rules(self):
-        self.assertAll(self.text, "Small PRs", "Shared foundations first", "in parallel", "group", "files", "after",
+        self.assertAll(self.text, "800 to 1200 changed lines", "without tests", "`hold`", "oversize:<id>", "size-ok", "Shared foundations first", "in parallel", "group", "files", "after",
                        "no stacking", "parallel", "worker sessions")
 
-    def test_authority_and_chinese_comments(self):
-        self.assertAll(self.text, "Simplified Chinese", "split", "close", "rewrite", "narrow", "own Issue",
+    def test_authority_and_english_comments(self):
+        self.assertAll(self.text, "English", "split", "close", "rewrite", "narrow", "own Issue",
                        "pwf/managed")
 
     def test_host_platform_only_verification_rule(self):
@@ -344,6 +344,108 @@ class ManagerTest(Base):
         ctx["memory"] = ""
         self.assertIn("none yet", prompts.manager(ctx, ["start"]))
 
+    def test_personal_chains_move_the_rules_to_spec_first_and_company_never(self):
+        rule = "Every project keeps its Spec in `spec/`"
+        base = dict(manager_ctx(), platform="github", spec_repo="me/App", spec_sha="a" * 40, spec_guidance=[])
+        for folder, shown in (("docs", True), ("spec", True), ("handbook", False), ("", False)):
+            self.assertEqual(rule in prompts.manager({**base, "spec_dir": folder}, ["start"]), shown, folder)
+        self.assertNotIn(rule, prompts.manager(manager_ctx(), ["start"]))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InRepositorySpecPromptTest(Base):
+    """Personal prompts name a Spec kept in the repository's own `spec/`, and tell the reviewer that the PR's own edits
+    to it are judged, not obeyed; the same prompts without `spec_dir` are unchanged."""
+
+    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 7, "ACCEPTANCE": "验收"}
+
+    def personal(self, **extra):
+        ctx = reviewer_ctx()
+        ctx.update(platform="github", spec_repo="me/App", spec_sha="c" * 40, spec_tree="/w/spec/me__App/c~spec",
+                   spec_guidance=["/w/spec/me__App/c~spec/README.md", "/w/spec/me__App/c~spec/spec/roadmap.md"],
+                   **extra)
+        return ctx
+
+    def test_the_reviewer_judges_the_prs_own_spec_changes_against_the_claimed_spec(self):
+        text = prompts.local_reviewer(self.personal(spec_dir="spec"), self.REQUEST, "/r.json", "/c.json")
+        self.assertAll(text, "the `spec/` directory of me/App at `cccccccccccc`",
+                       "/w/spec/me__App/c~spec/spec/roadmap.md", "never against the PR's own `spec/`",
+                       "relaxes a rule this PR would otherwise break")
+        self.assertNotIn("change it only where", text)                       # the reviewer edits nothing
+        whole = prompts.local_reviewer(self.personal(), self.REQUEST, "/r.json", "/c.json")
+        self.assertNotIn("spec/` directory", whole)
+        self.assertNotIn("never against the PR's own", whole)
+        self.assertIn("personal Spec me/App at `cccccccccccc`, checked out at", whole)
+
+    def test_the_implementer_follows_the_claimed_copy_and_edits_its_own_spec_only_when_asked(self):
+        text = prompts.implementer(self.personal(spec_dir="spec"))
+        self.assertAll(text, "a read-only copy at /w/spec/me__App/c~spec", "Your worktree's own `spec/` may be newer")
+
+    def test_the_manager_is_pointed_at_the_copy_without_the_editing_rule(self):
+        ctx = {**manager_ctx(), "platform": "github", "spec_repo": "me/App", "spec_dir": "spec", "spec_sha": "c" * 40,
+               "spec_guidance": ["/w/spec/me__App/c~spec/spec/roadmap.md"]}
+        text = prompts.manager(ctx, ["start"])
+        self.assertIn("the `spec/` directory of me/App at `cccccccccccc`", text)
+        self.assertNotIn("change it only where", text)
+
+
+class ReviewerShareTest(Base):
+    """The personal reviewer judges a plan PR on its share when the plan splits an Issue across PRs."""
+
+    REQUEST = {"SPEC_SHA": "c" * 40, "PR": 8, "ACCEPTANCE": "1. index under 50 ms"}
+
+    def ctx(self, **extra):
+        ctx = reviewer_ctx()
+        ctx.update(platform="github", spec_repo="me/App", spec_sha="c" * 40, spec_tree="/w/spec/me__App/c~spec",
+                   spec_guidance=["/w/spec/me__App/c~spec/README.md"], **extra)
+        ctx["pr"] = {**ctx["pr"], "id": "P1", "title": "shared test stand-in", "notes": "only the in-memory Dexie stand-in"}
+        return ctx
+
+    def test_a_partial_pr_is_judged_on_its_part(self):
+        text = prompts.local_reviewer(self.ctx(partial_issues=[3], plan_summary="- P6 search index (issues [3], after ['P1']): not started"),
+                                      self.REQUEST, "/r.json", "/c.json")
+        self.assertAll(text, "Plan PR P1: shared test stand-in", "Manager's brief: only the in-memory Dexie stand-in",
+                       "The plan splits #3 across several PRs", "- P6 search index", "is not a blocker here",
+                       "A regression always is", "still works as it did at the base",
+                       "every acceptance criterion in this PR's share")
+        self.assertNotIn("every acceptance criterion applies", text)
+
+    def test_a_pr_that_delivers_its_issues_whole_is_judged_on_all_of_them(self):
+        text = prompts.local_reviewer(self.ctx(), self.REQUEST, "/r.json", "/c.json")
+        self.assertIn("on GitHub in English, the chain's language", text)
+        self.assertIn("It delivers all of its Issues: every acceptance criterion applies.", text)
+        self.assertNotIn("is not a blocker here", text)
+
+    def test_the_company_reviewer_is_unchanged(self):
+        text = prompts.reviewer(reviewer_ctx(), "instructions", "/r.json", "/c.json")
+        self.assertNotIn("This PR's share", text)
+
+
+class ChainLanguageTest(Base):
+    """English is the default for agent-authored prose, and root markers can set a language."""
+
+    def test_root_marker_selects_the_language(self):
+        self.assertEqual(prompts.chain_language("## Goal\n\nno marker"), "English")
+        self.assertEqual(prompts.chain_language(""), "English")
+        self.assertEqual(prompts.chain_language("x\n<!-- pwf:language lang=en -->\n"), "English")
+        self.assertEqual(prompts.chain_language("<!-- pwf:language lang=Brazilian_Portuguese -->"),
+                         "Brazilian Portuguese")
+
+    def test_english_chain_prompts_carry_no_chinese_rule(self):
+        ctx, rctx, mctx = make_ctx(), reviewer_ctx(), manager_ctx()
+        for c in (ctx, rctx, mctx):
+            c["language"] = "English"
+        texts = {"implementer": prompts.implementer(ctx),
+                 "repair-review": prompts.repair(ctx, "review", "DETAILS-MARK"),
+                 "reviewer": prompts.reviewer(rctx, "INSTRUCTIONS-MARK", "/r/report.json", "/r/conditions.json"),
+                 "manager": prompts.manager(mctx, ALL_EVENTS)}
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertIn("in English, the chain's language", text)
+                self.assertNotIn("Chinese", text)
+        self.assertAll(texts["implementer"], "### Related issues", "### Changes", "### Verification",
+                       "Closes #1124", "Closes #1125")
+        self.assertNotIn("关联工单", texts["implementer"])

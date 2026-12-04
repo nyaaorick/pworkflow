@@ -22,8 +22,11 @@ VERDICTS = ("PASS", "CONDITIONAL", "FAIL")
 #   stop_all      {}                                   stop every session; root closed or pwf/go removed
 #   stop          {"key": session key}                 a session whose PR left the plan / Issue was closed or handed back
 #   manager       {"events": [event keys]}             wake the manager (see state.py for event keys)
-#   start_impl    {}                                   new implementer session for a plan PR
+#   claim         {"claim": [numbers]}                 claim the Issues of an existing PR before review
+#   start_impl    {"claim": [numbers]} (optional)      new implementer session for a plan PR; the loop claims the
+#                                                      listed Issues first (intake.py) and starts nothing if it cannot
 #   push_open_pr  {}                                   push the local branch, open the PR if none
+#   check_ci      {}                                   run local CI for the current merge candidate
 #   review        {"sha": head}                        reviewer session for the PR head
 #   repair        {"kind": review|ci|conflict, "sha": head}   implementer session repairing the PR
 #   merge         {"sha": head}                        privileged: bot approval + merge
@@ -32,7 +35,7 @@ VERDICTS = ("PASS", "CONDITIONAL", "FAIL")
 #   handback      {"issues": [numbers], "why": text}   remove pwf/managed, stop work on that PR
 #   attention     {"issue": number, "text": text}      add pwf/attention and notify the user
 #   notify        {"key": dedupe key, "text": text}    one local alert log entry per key
-ACTION_KINDS = ("stop_all", "stop", "manager", "start_impl", "push_open_pr", "review", "repair", "merge",
+ACTION_KINDS = ("stop_all", "stop", "manager", "claim", "start_impl", "push_open_pr", "check_ci", "review", "repair", "merge",
                 "close_issues", "refire_ci", "handback", "attention", "notify")
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -58,6 +61,8 @@ class Issue:
     labels: List[str] = field(default_factory=list)
     updated_at: str = ""
     comments: List[Comment] = field(default_factory=list)   # loaded for the root and for open children
+    blocked_by: List[str] = field(default_factory=list)      # open native blockers ("Owner/Repo#n"); read only for
+                                                             # open children not yet claimed (intake.py)
 
     @property
     def ref(self) -> str:
@@ -84,6 +89,9 @@ class PullRequest:
     author: str
     comments: List[Comment] = field(default_factory=list)
     merged_at: str = ""
+    merge_state: str = ""         # GitHub mergeable_state (clean, unstable, blocked, behind, dirty, ...); "" on Gitea
+    needs_approval: bool = False  # the platform's rules want an approving review the PR does not have yet
+    body: str = ""
 
 
 @dataclass
@@ -98,9 +106,13 @@ class PlanPR:
     files: List[str] = field(default_factory=list)   # predicted files or directories (prefix match)
     cli: str = ""                 # preferred implementer CLI; "" = role default
     model: str = ""
-    attempt: int = 1              # bumped by the manager after a triage; resets repair and review counts
+    attempt: int = 1              # bumped by the manager after a triage; resets the per-attempt repair limits only
     notes: str = ""               # implementation brief from the manager
     main_fix: bool = False        # repairs a red main (forward fix or revert): may merge while main is red
+    replaces: List[str] = field(default_factory=list)   # ids of earlier PRs whose work this one takes over
+    carried: int = 0              # failed reviews those PRs had spent; stamped by plan-put (budget.py)
+    lines: int = 0                # the manager's estimate of its size (size.py); 0 = none given
+    hold: bool = False            # collecting work (review follow-ups): starts once nothing else is moving
 
 
 @dataclass
@@ -110,12 +122,19 @@ class Plan:
     basis: str = ""               # chain fingerprint the plan was made on
     v: int = 1
     comment_id: int = 0           # the root comment holding it; not serialized
+    retired: List[str] = field(default_factory=list)    # ids dropped on purpose, with no PR taking over
 
     def get(self, pr_id: str) -> Optional[PlanPR]:
         return next((p for p in self.prs if p.id == pr_id), None)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"v": self.v, "parallel": self.parallel, "basis": self.basis, "prs": [asdict(p) for p in self.prs]}
+        prs = [asdict(p) for p in self.prs]
+        for raw in prs:                       # left out when empty: a runner without these fields still reads the plan
+            for key in ("replaces", "carried", "lines", "hold"):
+                if not raw[key]:
+                    del raw[key]
+        out = {"v": self.v, "parallel": self.parallel, "basis": self.basis, "prs": prs}
+        return {**out, "retired": list(self.retired)} if self.retired else out
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=1)
@@ -143,7 +162,7 @@ class Plan:
             except TypeError as exc:
                 raise ValueError(f"plan PR {raw.get('id')!r}: {exc}") from None
         return cls(prs=prs, parallel=int(data.get("parallel", 3)), basis=str(data.get("basis", "")),
-                   v=int(data.get("v", 1)))
+                   v=int(data.get("v", 1)), retired=data.get("retired") or [])
 
     def validate(self, children: Optional[set] = None) -> List[str]:
         """Return every problem found (empty list = valid). `children`: Issue numbers of the chain."""
@@ -179,6 +198,16 @@ class Plan:
                     errors.append(f"{where}: after names unknown PR {dep!r}")
             if not all(isinstance(f, str) for f in p.files) or not all(isinstance(a, str) for a in p.after):
                 errors.append(f"{where}: files and after must be lists of strings")
+            if type(p.lines) is not int or p.lines < 0:
+                errors.append(f"{where}: lines must be a number of changed lines")
+            if not isinstance(p.hold, bool):
+                errors.append(f"{where}: hold must be true or false")
+            if not isinstance(p.replaces, list) or not all(isinstance(r, str) for r in p.replaces):
+                errors.append(f"{where}: replaces must be a list of PR ids")
+            elif p.id in p.replaces:
+                errors.append(f"{where}: a PR cannot replace itself")
+        if not isinstance(self.retired, list) or not all(isinstance(r, str) for r in self.retired):
+            errors.append("retired must be a list of PR ids")
         if not errors and _has_cycle({p.id: list(p.after) for p in self.prs}):
             errors.append("plan PR 'after' dependencies form a cycle")
         return errors
@@ -237,6 +266,8 @@ class LocalFacts:
     ahead: Dict[str, int] = field(default_factory=dict)          # PR id -> local commits not on origin/main
     delivered: Dict[str, bool] = field(default_factory=dict)     # PR id -> the worker wrote pr.md (title + body)
     unpushed: Dict[str, bool] = field(default_factory=dict)      # PR id -> local head not on the remote branch
+    local_ci: Dict[str, str] = field(default_factory=dict)       # PR id -> local result for the current base and head
+    lines: Dict[str, int] = field(default_factory=dict)          # PR id -> real size of its branch (size.py)
     files: Dict[str, List[str]] = field(default_factory=dict)    # PR id -> real changed files of its branch
     foreign_push: Dict[str, bool] = field(default_factory=dict)  # PR id -> remote head not from our local branch
     failures: Dict[str, int] = field(default_factory=dict)       # "role:prid:attempt" -> failed sessions
@@ -250,6 +281,10 @@ class LocalFacts:
 @dataclass
 class Policy:
     max_repairs: int = 2                  # per repair kind and per review FAIL, at one attempt
+    max_failed_reviews: int = 4           # per PR across attempts and the PRs it replaces (budget.py); 0 = no limit
+    pr_lines_min: int = 800               # the size a plan aims for (size.py): advice to the manager, never a gate
+    pr_lines_max: int = 1200
+    pr_lines_oversize: int = 2400         # above it the manager judges the PR before its first review; 0 = never
     max_session_failures: int = 2
     ci_stuck_minutes: int = 60
     max_manager_failures: int = 2
@@ -257,6 +292,11 @@ class Policy:
     infra_rerun_cooldown_seconds: float = 300.0  # minimum wait on stale status after a rerun before acting again
     min_free_gb: float = 5.0              # suppress start_impl when free disk on rundir drops below this
     max_merges_per_tick: int = 0          # 0 = unlimited; when > 0, cap merges per tick
+    # Set by the profile (profiles.policy), not by config "policy": company keeps the Spec v2.18i flow.
+    require_ci: bool = True               # CI must be green before a merge (personal: per repository, default off)
+    auto_merge: bool = True               # pworkflow may merge (personal: only repositories allowed in config)
+    local_ci: bool = False                # personal: run local CI for the current merge candidate
+    one_review: bool = True               # a repaired head after a FAIL merges on green CI, no second review (personal: off)
 
 
 @dataclass

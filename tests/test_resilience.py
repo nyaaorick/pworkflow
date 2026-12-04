@@ -26,7 +26,7 @@ from pwf.notify import Notifier
 from pwf.state import decide
 from pwf.work import Work
 
-from .test_chain import world as chain_world
+from .test_chain import add_pr, world as chain_world
 from .test_forge import FakeTransport
 from .test_state import HEAD, OLD, OP, child, go, kinds, mark, only, passed, plan_pr, pull, snap
 
@@ -636,7 +636,6 @@ class TestPlanPutBasis(unittest.TestCase):
     def test_plan_put_uses_explicit_then_env_then_current_fingerprint(self) -> None:
         t, forge = chain_world()
         posted = []
-        orig_comment = forge.comment
         def spy_comment(repo, n, body):
             posted.append(body)
             return {"id": 99}
@@ -648,6 +647,10 @@ class TestPlanPutBasis(unittest.TestCase):
             {"id": "P1", "repo": "O/R", "issues": [2], "branch": "feat/p1", "title": "一"}]})
 
         current_fp = read_snapshot(forge, "O/R#1", "op", now=1000.0).fingerprint
+        # A forge problem reading main or its checks must not block plan publication.
+        branch_head = mock.patch.object(forge, "branch_head", side_effect=AssertionError("plan-put does not read main"))
+        branch_head.start()
+        self.addCleanup(branch_head.stop)
 
         # 1. No env, no arg -> stamps current snapshot fingerprint
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -662,9 +665,11 @@ class TestPlanPutBasis(unittest.TestCase):
         self.assertNotEqual(p2.basis, current_fp)
 
         # 3. Explicit basis arg overrides PWF_SNAPSHOT_BASIS and whitespace is stripped
-        with mock.patch.dict(os.environ, {"PWF_SNAPSHOT_BASIS": "  from-env  "}):
+        with mock.patch.dict(os.environ, {"PWF_SNAPSHOT_BASIS": "  from-env  "}), \
+                mock.patch.object(forge, "comments", wraps=forge.comments) as comments:
             p3 = ops.plan_put(ctx, raw_plan, "s3", basis="  explicit-basis  ")
             p4 = ops.plan_put(ctx, raw_plan, "s4", basis="   ")
+            self.assertEqual(comments.call_args_list, [mock.call("O/R", 1), mock.call("O/R", 1)])
         self.assertEqual(p3.basis, "explicit-basis")
         self.assertEqual(p4.basis, "from-env")
 
@@ -762,7 +767,7 @@ class TestPlanPutBasis(unittest.TestCase):
         plan_file = tmp / "p.json"
         plan_file.write_text('{"prs": []}')
         seen = {}
-        fake_ctx = SimpleNamespace(chain="O/R#1")
+        fake_ctx = SimpleNamespace(chain="O/R#1", cfg={})
         with mock.patch.object(ops, "load", return_value=fake_ctx), \
              mock.patch.object(ops, "plan_put", side_effect=lambda c, t, s, basis="": (seen.update(basis=basis), Plan(prs=[], v=2))[1]):
             buf = io.StringIO()
@@ -772,7 +777,29 @@ class TestPlanPutBasis(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 5. Host Safety Guards & Merge Pacing
+# 5. Targeted retrospective lookup
+# ---------------------------------------------------------------------------
+
+class TestRetrospective(unittest.TestCase):
+    def test_retro_done_reads_only_the_plan_and_its_target_pr(self) -> None:
+        transport, forge = chain_world()
+        add_pr(transport, state="closed", merged=True)
+        transport.on("POST", "/repos/O/R/issues/7/comments", {"id": 12}, status=201)
+        ctx = ops.Ctx({"operator": "op"}, Path("config.json"), forge, mock.Mock(), "O/R#1")
+
+        ops.retro_done(ctx, "P1", "复盘记录")
+
+        self.assertEqual([(call.method, call.path) for call in transport.calls], [
+            ("GET", "/repos/O/R/issues/1/comments"),
+            ("GET", "/repos/O/R"),
+            ("GET", "/repos/O/R/pulls/main/feat/p1"),
+            ("POST", "/repos/O/R/issues/7/comments"),
+        ])
+        self.assertEqual(transport.calls[-1].body, {"body": "<!-- pwf:retro pr=P1 -->\n复盘记录\n"})
+
+
+# ---------------------------------------------------------------------------
+# 6. Host Safety Guards & Merge Pacing
 # ---------------------------------------------------------------------------
 
 class TestHostSafetyAndMergePacing(unittest.TestCase):
@@ -818,7 +845,9 @@ class TestHostSafetyAndMergePacing(unittest.TestCase):
                 return {"number": n, "title": f"c{n}", "body": "", "state": "open",
                         "labels": [{"name": "pwf/managed"}], "updated_at": "2026-11-26T00:00:00Z", "assignees": [{"login": OP}]}
             def dependencies(self, repo, n):
-                return [self.issue(repo, 2), self.issue(repo, 3)]
+                return [self.issue(repo, 2), self.issue(repo, 3)] if n == 1 else []
+            def comment(self, repo, n, body):          # the claim record (intake) of P2's Issue
+                return {"id": 100 + n}
             def comments(self, repo, n):
                 if n == 1:
                     return [{"id": 1, "user": {"login": OP}, "body": markers.plan_comment(plan, "p"), "created_at": "2026-11-26T00:00:00Z"}]

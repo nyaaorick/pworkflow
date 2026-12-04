@@ -107,6 +107,13 @@ class FakeForge:
         for lst in self.notes.values():
             lst[:] = [c for c in lst if c["id"] != cid]
 
+    def edit_comment(self, repo, cid, body):
+        for lst in self.notes.values():
+            for c in lst:
+                if c["id"] == cid:
+                    c["body"] = body
+        return {"id": cid}
+
     def dependencies(self, repo, n): return [self.items[d] for d in self.deps.get(n, [])]
 
     def add_dependency(self, repo, n, dep_repo, dep_n):
@@ -264,7 +271,7 @@ class ChainEndToEnd(unittest.TestCase):
         self.assertEqual(new[0]["title"], "【AH-03】补充边界测试")
         self.assertIn(new[0]["number"], self.forge.deps[root])
         self.assertIn("pwf/managed", [lab["name"] for lab in new[0]["labels"]])
-        self.assertTrue(any("有条件通过" in c["body"] for c in self.forge.notes[self.kids[0]]))
+        self.assertTrue(any("Passed with follow-ups" in c["body"] for c in self.forge.notes[self.kids[0]]))
 
     def run_ticks(self, n):
         acts = []
