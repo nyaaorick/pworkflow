@@ -151,6 +151,11 @@ class ImplementerTest(Base):
         self.assertAll(self.text, "Line 1", "title", "Related issues", "Changes", "Verification", ".gitea/",
                        "pull request template", "one `Closes #n` line per Issue")
 
+    def test_start_task_only_where_the_spec_has_it(self):
+        """Company Spec ships the start-task skill; a personal (GitHub) chain has none to follow."""
+        self.assertIn("then follow start-task", self.text)
+        self.assertNotIn("start-task", prompts.implementer({**make_ctx(), "platform": "github", "spec_guidance": []}))
+
     def test_cross_repo_remote_issue_ref_uses_full_form(self):
         ctx = make_ctx()
         ctx["issues"][1]["ref"] = "CalcStudio/Server#9"
@@ -166,6 +171,10 @@ class ImplementerTest(Base):
 
     def test_question_md_stops_without_pr_md(self):
         self.assertAll(self.text, "question.md", "stop without writing pr.md", "path", "decide")
+
+    def test_question_md_also_for_a_review_against_scope_or_an_undone_repair(self):
+        """A worker hands these to the manager instead of repairing in a loop."""
+        self.assertAll(self.text, "contradicts the accepted scope", "undoes a verified repair", "decision needed")
 
     def test_commits_by_path_and_resumes(self):
         self.assertAll(self.text, "Commit by path", "earlier session")

@@ -859,6 +859,10 @@ class Loop:
                     conclusion = (f"The tree is unchanged since the failed review at `{old}`. "
                                   "The previous blockers remain open.\n\n### Blockers\n"
                                   + previous["findings"] + "\n")
+                    (self.prdir(p.id) / "question.md").write_text(       # a repair that changed nothing: ask why
+                        f"PR #{pr.number}: repair head {pr.head_sha} has the same tree as failed head {old}. "
+                        f"Inspect the repair and runner commits before another repair.\n{previous['findings']}",
+                        encoding="utf-8")
                     self.priv.publish_review(p.repo, pr.number, p.issues, p.id, pr.head_sha, "FAIL", p.attempt,
                                              conclusion, spec=ctx["spec_sha"], reviewed=old)
                     return

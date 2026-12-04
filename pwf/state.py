@@ -60,7 +60,13 @@ class _Ctx:
 
     def files(self, p: PlanPR) -> List[str]:
         # real files once the branch has commits; until then (empty diff) the prediction
-        return self.local.files.get(p.id) or p.files
+        files = self.local.files.get(p.id) or p.files
+        # A parked PR keeps its declared scope. Incidental files on its old
+        # branch must not prevent independent work that would unblock it.
+        if p.files and not self.busy(p.id) and any(
+                i and i.has("pwf/attention") for i in self.issues(p) if not self.finished(i)):
+            return p.files
+        return files
 
     def marks(self, pr: PullRequest, kind: str, /, **match: object):
         return markers.find(pr.comments, kind, author=self.snap.operator, **match)

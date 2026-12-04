@@ -356,6 +356,15 @@ class ConflictGroupsAndFiles(unittest.TestCase):
         self.assertEqual(self.two(dict(files=["src/ab"]), dict(files=["src/abc"]), open=True), ["B"])
         self.assertEqual(self.two(dict(files=["src/a"]), dict(files=["src/ab/x"]), open=True), ["B"])
 
+    def test_parked_pr_reserves_its_scope_but_not_incidental_files(self):
+        plan = [plan_pr("A", [1], files=["product"]), plan_pr("B", [2], files=["gate"]),
+                plan_pr("C", [3], files=["product"])]
+        snapshot = snap(plan, {"A": pull()})
+        snapshot.children[1].labels.append("pwf/attention")
+        local = {"A": ["product", "gate"]}
+        self.assertEqual([a.pr for a in only(go(snapshot, files=local), "start_impl")], ["B"])
+        self.assertFalse(only(go(snapshot, ["impl:A"], files=local), "start_impl"))
+
     def test_empty_file_lists_never_overlap(self):
         self.assertEqual(self.two(dict(files=[]), dict(files=["src/a"]), open=True), ["B"])
         self.assertEqual(self.two(dict(files=[]), dict(files=[]), open=True), ["B"])

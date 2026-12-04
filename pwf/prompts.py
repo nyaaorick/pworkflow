@@ -217,8 +217,9 @@ def _worker_frame(ctx: Dict[str, Any], role_line: str) -> str:
 
 
 def _question_rule(ctx: Dict[str, Any], stop: str) -> str:
-    return (f"If a question about the goal itself blocks the work, write {ctx['rundir']}/question.md "
-            f"(the question, why it blocks, the options you see) and {stop}. "
+    return (f"If the goal is unclear, a review finding contradicts the accepted scope, or the runner undoes a verified "
+            f"repair, write {ctx['rundir']}/question.md (the blocker, the evidence including relevant commits, and the "
+            f"decision needed from the manager) and {stop}. "
             "A question about the path is yours: decide it, and note the decision in pr.md.")
 
 
@@ -234,7 +235,8 @@ def implementer(ctx: Dict[str, Any]) -> str:
     """First implementation of a plan PR."""
     frame = _worker_frame(ctx, "You are the implementer for")
     task = ("# Task\nYour task: deliver the Issues above on the branch, in the worktree. Read the Issues, the "
-            "plan and the lessons first, then follow start-task. " + CLEAN_HISTORY)
+            "plan and the lessons first" + ("." if _github(ctx) else ", then follow start-task.")   # no start-task on GitHub
+            + " " + CLEAN_HISTORY)
     deliverable = (f"# Deliverable\nLast step: write {ctx['rundir']}/pr.md.\n"
                    "- Line 1: the PR title, plain text, in the chain's language.\n"
                    "- The rest: the PR body, in the chain's language, following the repository's pull request "
