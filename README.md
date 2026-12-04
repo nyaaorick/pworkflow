@@ -114,9 +114,10 @@ reviewed and merged), removing `pwf/go` stops, `pwf/skip` on a child skips it, r
 back. Insert instructions with `python3 -m pwf say <ref> "…"` or a comment starting with `/pwf` written by the
 operator account.
 
-Agents write PRs, Issues, comments, plans, lessons, and reviews in English by default. A chain can set its
-language with a `pwf:language` marker in the root Issue. pworkflow reads the marker on each snapshot and uses
-English for built-in messages.
+Agents write PRs, Issues, comments, plans, lessons and reviews in the chain's language: the `pwf:language` marker in
+the root Issue (`lang=en`, `zh` or `en+zh`, English then a Chinese translation), else Simplified Chinese on company
+chains and English on personal ones. pworkflow reads the marker on each snapshot and uses English for built-in
+messages.
 
 ## Layout
 
