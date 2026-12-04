@@ -88,6 +88,11 @@ python3 -m pwf launchd Calculation-Studio/CalcStudio-Client#ROOT --write   # una
 On macOS, `pwf run` starts the chain's status panel on an available loopback port and opens it in the default browser.
 Use `run --no-ui` for a headless run or `web --no-open` to serve a standalone panel without opening a browser.
 
+The escort. A chain is started and watched by the agent the user talks to (Claude Code, a cmux terminal), the
+escort: it starts `pwf run` on the user's word, wakes on a schedule, clears attention, stalls and deadlocks, and fixes
+pworkflow itself through PRs ([skills/pwf-escort](skills/pwf-escort/SKILL.md), design §6). pworkflow never starts it,
+so it has no entry in `roles`.
+
 Roles and CLIs. Each role (`manager`, `implementer`, `reviewer`) has an ordered list of `{cli, model, effort}` in
 `roles`; the first CLI that is installed and not at its usage limit runs the session. `clis` holds each CLI's `argv`
 template and, optionally, `models` and `efforts` the status panel suggests. Both are shared by the two profiles unless
@@ -114,9 +119,10 @@ reviewed and merged), removing `pwf/go` stops, `pwf/skip` on a child skips it, r
 back. Insert instructions with `python3 -m pwf say <ref> "…"` or a comment starting with `/pwf` written by the
 operator account.
 
-Agents write PRs, Issues, comments, plans, lessons, and reviews in English by default. A chain can set its
-language with a `pwf:language` marker in the root Issue. pworkflow reads the marker on each snapshot and uses
-English for built-in messages.
+Agents write PRs, Issues, comments, plans, lessons and reviews in the chain's language: the `pwf:language` marker in
+the root Issue (`lang=en`, `zh` or `en+zh`, English then a Chinese translation), else Simplified Chinese on company
+chains and English on personal ones. pworkflow reads the marker on each snapshot and uses English for built-in
+messages.
 
 ## Layout
 
@@ -124,7 +130,7 @@ English for built-in messages.
 |---|---|
 | `docs/` | `design.md` (the design), `plan.md` (build plan and status), `personal-onboarding.md` (a project onto the personal profile) |
 | `pwf/` | the code: `loop.py` (tick), `state.py` (pure decisions), `intake.py` (claims), `profiles.py` (profiles), `chain.py` + `forge.py` (Gitea) + `github.py` (GitHub), `sessions.py` (CLIs), `work.py` (Git), `reviewflow.py` + `verify.py` (reviews), `act.py` (privileged exit), `ops.py` + `cli.py` (commands) |
-| `skills/` | pworkflow's own skills |
+| `skills/` | pworkflow's own skills: the manager's (`pwf-plan`, `pwf-retro`, `pwf-triage`) and the escort's (`pwf-escort`) |
 | `work/`, `run/<chain>/` | company: clones, PR worktrees and Spec trees; session table, logs, review files, `actions.jsonl` (ignored) |
 | `profiles/personal/{work,run}/` | the same for the personal profile; `profiles/active.json` is the active profile (ignored) |
 | `archive/`, `upstream/` | v1 archive and read-only reference upstreams (ignored) |

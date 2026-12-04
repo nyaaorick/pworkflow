@@ -243,10 +243,12 @@ class PlanPut(unittest.TestCase):
         self.failed("feat/p1", 10, "P1", 2)
         self.assertEqual(self.put({"id": "P1", "branch": "feat/other"}).get("P1").carried, 2)
 
-    def test_grant_is_for_people_and_clears_attention(self):
+    def test_grant_is_for_the_user_or_the_escort_and_clears_attention(self):
+        """A manager session (PWF_SNAPSHOT_BASIS set) is refused; the user's or the escort's shell is not."""
         self.put({"id": "P1"})
         self.forge.labels[1].append("pwf/attention")
-        with mock.patch.dict("os.environ", {"PWF_SNAPSHOT_BASIS": "x"}), self.assertRaisesRegex(SystemExit, "only a person"):
+        with mock.patch.dict("os.environ", {"PWF_SNAPSHOT_BASIS": "x"}), \
+                self.assertRaisesRegex(SystemExit, "only the user or the escort"):
             ops.grant(self.ctx, "P1", 2)
         with self.assertRaisesRegex(SystemExit, "no plan PR"):
             ops.grant(self.ctx, "P7", 2)
