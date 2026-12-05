@@ -221,7 +221,6 @@ class LoadConditionsTest(TempDirCase):
             "missing title": [{"body": "b"}],
             "empty title": [dict(ok, title="")],
             "blank title": [dict(ok, title="   ")],
-            "title too long": [dict(ok, title="t" * 101)],
             "empty body": [dict(ok, body="")],
             "blank body": [dict(ok, body="\n ")],
             "title not str": [dict(ok, title=3)],
@@ -241,6 +240,26 @@ class LoadConditionsTest(TempDirCase):
             reviewflow.load_conditions(bad)
         with self.assertRaises(ReviewInvalid):
             reviewflow.load_conditions(self.dir)
+
+    def test_overlong_title_is_shortened_not_rejected(self):
+        # Seen in Calculation-Studio/CalcStudio-Client#2648 (P29, P45): a whole review was thrown away and rerun
+        # because one follow-up title ran past 100 characters. The title is cut, and the full one opens the body.
+        long_en = "Cover the settlement retry path " + "with a loaded runner " * 5
+        long_zh = "补充" + "结算重试路径在高负载运行器上的覆盖" * 8
+        path = self.write("c.json", [{"title": long_en, "body": "why"}, {"title": long_zh, "body": "原因"},
+                                     {"title": "short", "body": "b"}])
+        out = reviewflow.load_conditions(path)
+        for item, full, body in zip(out, (long_en, long_zh), ("why", "原因")):
+            self.assertLessEqual(len(item["title"]), reviewflow.TITLE_MAX)
+            self.assertTrue(item["title"].endswith("…"))
+            self.assertTrue(full.startswith(item["title"][:-1].rstrip()))
+            self.assertEqual(item["body"], f"{full.strip()}\n\n{body}")
+        self.assertFalse(out[0]["title"][:-1].endswith(" "))
+        self.assertEqual(out[2], {"title": "short", "body": "b"})
+
+    def test_title_over_the_limit_only_by_whitespace_is_stripped(self):
+        path = self.write("c.json", [{"title": " " + "t" * 100 + "\n", "body": "b"}])
+        self.assertEqual(reviewflow.load_conditions(path), [{"title": "t" * 100, "body": "b"}])
 
     def test_result_is_a_copy_of_only_the_two_fields(self):
         path = self.write("c.json", [{"title": "t", "body": "b"}])

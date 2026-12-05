@@ -104,7 +104,8 @@ def markdown(spec_tree: Any, request_path: Any, report_path: Any) -> str:
 
 def load_conditions(path: Any) -> List[Dict[str, str]]:
     """Non-blocking follow-ups from the reviewer's conditions file: [] when the file is absent, otherwise a JSON
-    list of {"title", "body"} (title <= 100 characters, both non-empty, no other keys) or ReviewInvalid."""
+    list of {"title", "body"} (both non-empty, no other keys) or ReviewInvalid. A title past TITLE_MAX is shortened,
+    never rejected: see _shorten_title."""
     try:
         raw = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -123,12 +124,27 @@ def load_conditions(path: Any) -> List[Dict[str, str]]:
         if not isinstance(item, dict) or set(item) != {"title", "body"}:
             raise ReviewInvalid(f"{where}: must be an object with exactly title and body")
         title, body = item["title"], item["body"]
-        if not isinstance(title, str) or not title.strip() or len(title) > TITLE_MAX:
-            raise ReviewInvalid(f"{where}: title must be a non-empty string of at most {TITLE_MAX} characters")
+        if not isinstance(title, str) or not title.strip():
+            raise ReviewInvalid(f"{where}: title must be a non-empty string")
         if not isinstance(body, str) or not body.strip():
             raise ReviewInvalid(f"{where}: body must be a non-empty string")
+        if len(title) > TITLE_MAX:
+            title, body = _shorten_title(title, body)
         out.append({"title": title, "body": body})
     return out
+
+
+def _shorten_title(title: str, body: str) -> Tuple[str, str]:
+    """A follow-up title past TITLE_MAX, cut at a word boundary with an ellipsis; the full title opens the body.
+    An overlong title costs nothing but its length: it never voids the review it came with."""
+    full = title.strip()
+    if len(full) <= TITLE_MAX:
+        return full, body
+    cut = full[:TITLE_MAX - 1]
+    space = cut.rfind(" ")
+    if space >= TITLE_MAX // 2:
+        cut = cut[:space]
+    return cut.rstrip() + "…", f"{full}\n\n{body}"
 
 
 def load_action(path: Any) -> Tuple[str, str]:
